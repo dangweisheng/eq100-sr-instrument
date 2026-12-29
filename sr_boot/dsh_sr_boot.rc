@@ -1,0 +1,11 @@
+service dsh_sr_boot /system/bin/sh /system/etc/dsh_sr_boot.sh
+    class late_start
+    user root
+    # group inet (3003) is REQUIRED: the kernel "paranoid network" check gives EACCES to socket()
+    # for any process without gid 3003, so SrVd (127.0.0.1:9998) and q100_host died with
+    # "socket failed: EACCES (Permission denied)" when this service was first started by init
+    # after a reboot (manual `adb shell` start inherited inet, which is why it used to work).
+    group root inet
+    seclabel u:r:su:s0
+# Not oneshot: dsh_sr_boot.sh stays resident as a watchdog for the SR->instrument pipeline
+# (SrVd virtual display + autoivi + frida resize/setres/guard + q100_host).

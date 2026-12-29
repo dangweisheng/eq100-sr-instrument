@@ -1,0 +1,21 @@
+# build outputs
+instrument/build/
+host/q100_host
+host/*.o
+host/*.exe
+srvd/classes/
+srvd/out/
+srvd/*.dex
+
+# frida compiled bundles / node modules
+frida/node_modules/
+frida/*.compiled.js
+
+# python
+__pycache__/
+*.pyc
+
+# local firmware / dumps / logs (never commit these)
+instrument/update.bin
+*.log
+*.bak
