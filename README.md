@@ -39,6 +39,7 @@ instrument/                 仪表固件补丁（AMT630HV100）
   make_install_zip.py       打包 patch_q100_v2.zip 及 0x71/0x73/0x74 帧
   install_q100_patch.ps1    经车机 10003 net_update 通道上传/刷写仪表
   parse_ack.py              解析仪表 ACK 帧
+  probe_instrument.py       刷前只读兼容性检查（只发 0x70 查询，不写任何东西）
   src/vid10010_q100.c       补丁本体（v18：含全屏 luma-key、电池框规则修复）
   src/q100.ld               链接脚本（RX @ 0x2027C000，RW 控制块 @ 0x20284000）
 host/
@@ -118,6 +119,38 @@ npx frida-compile mms_guard.js       -o mms_guard.compiled.js
 ### 5) 看门狗
 
 `sr_boot/dsh_sr_boot.sh` 是纯 POSIX sh，可直接 `sh -n` 校验语法。
+
+## 刷前只读检查（同车型其他人先跑这个）
+
+`instrument/probe_instrument.py` 用来判断另一台同车型车是否和本仓库基线完全匹配。**它只读不写**：车机上只执行 `getprop` / `dumpsys package` / `id` / `mount`；仪表上只发一帧只读的 `0x70/1` 状态查询（`192.168.2.100:10003`），绝不发送 `0x71/0x73/0x74`，也不会碰 `/system` 或仪表 flash。
+
+```sh
+cd instrument
+# 在线检查（车机 adb 在线 + 仪表 NCM 链路通）同时校验本地原厂 update.bin：
+python probe_instrument.py --serial <车机IP>:5557 --adb adb --update-bin update.bin
+
+# 离线：只解析之前保存的 0x70 响应（原始二进制或 base64 均可）
+python probe_instrument.py --resp-file resp_70.bin
+
+# 离线：只校验原厂 update.bin 副本
+python probe_instrument.py --update-bin update.bin
+```
+
+检查项（与基线不一致即判不兼容，退出码 1；探测失败退出码 2）：
+
+| 检查项 | 基线值 |
+| --- | --- |
+| 车机 Android 版本 | `9` |
+| adb shell root | `uid=0` |
+| `com.dji.autoivi` 版本 | `3.6.4.12121424` |
+| `/system` 挂载可写 | `rw`（只提示 WARN，不判失败） |
+| 仪表软件版本（0x70 payload+128） | `Q10000600HA0140006` |
+| 仪表编号1 / 编号2（payload+0 / +64） | `26130026` / `8450555`（不一致仅 WARN） |
+| `update.bin` 大小 / MD5 | `18344320` / `1a6202c18426bebf611ea40c386630f5` |
+| `update.bin` CRC32/MPEG-2 / UPDF 长度 | `0xA088A2A2` / `0x27B7AB` |
+| 两个 Hook 原始指令 / 0xFF 代码洞 | `0xEB0082E0` / `0xEBFE908F` / 36864 字节全 `0xFF` |
+
+全部通过才说明这台车可以直接按本仓库流程继续；任意一项 FAIL 都不要刷。
 
 ## 部署（车机 adb root）
 
