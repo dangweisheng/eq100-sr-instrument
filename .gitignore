@@ -15,7 +15,6 @@ frida/*.compiled.js
 __pycache__/
 *.pyc
 
-# local firmware / dumps / logs (never commit these)
-instrument/update.bin
+# local logs / backups / dumps (never commit these)
 *.log
 *.bak

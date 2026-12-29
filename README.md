@@ -4,6 +4,14 @@
 
 > 仅供个人技术研究与学习交流，非官方方案，与主机厂 / 供应商无关。涉及车辆仪表固件刷写，**风险自负**。
 
+## ⚠️ 刷写前必读
+
+- **仓库已附带原厂仪表固件 `instrument/update.bin`**：18,344,320 字节，MD5 `1a6202c18426bebf611ea40c386630f5`，CRC32/MPEG-2 `0xA088A2A2`，是未修改的原厂 UPDF 固件，用来生成同版本补丁以及作为同版本车型的恢复素材。
+- **只适用于**：宝骏云朵 EQ100，仪表软件版本 `Q10000600HA0140006`，车机 Android 9 已 root，辅助行车 `com.dji.autoivi` 版本 `3.6.4.12121424`。同车型但版本不同（尤其是仪表软件版本不同）**绝对不要刷**。
+- **刷写前必须先跑只读检查**：`instrument/probe_instrument.py` 全部 PASS（退出码 0）才允许继续；任意一项 FAIL 立即停止。
+- **风险提示**：刷仪表固件存在变砖、仪表黑屏、失去质保等风险，后果自负；作者不对任何直接或间接损失负责。强烈建议先保留自己的 eMMC 备份/确认可恢复手段后再操作。
+- **版权提示**：原厂固件版权归原厂/供应商所有，放在这里仅供同车型车主个人研究、备份与恢复使用，请勿商用或二次分发；如权利人提出要求会立即移除。
+
 ## 架构
 
 ```
@@ -35,7 +43,8 @@
 
 ```
 instrument/                 仪表固件补丁（AMT630HV100）
-  build_q100_patch.py       编译 C 补丁并生成 update_q100_v1.bin（需自备原厂 update.bin）
+  update.bin                原厂固件（18,344,320 字节，MD5 1a6202c1…6630f5，已随仓库提供）
+  build_q100_patch.py       用原厂 update.bin 编译 C 补丁并生成 update_q100_v1.bin
   make_install_zip.py       打包 patch_q100_v2.zip 及 0x71/0x73/0x74 帧
   install_q100_patch.ps1    经车机 10003 net_update 通道上传/刷写仪表
   parse_ack.py              解析仪表 ACK 帧
@@ -65,11 +74,39 @@ sr_boot/
 - 车机：Android 9（API 28），已 root，`/system` 可写；辅助行车 App `com.dji.autoivi` 3.6.4.12121424（`SGMWAuto.apk`，**不随仓库分发**）
 - 仪表与车机走 USB NCM 内网（仪表侧 `192.168.2.99/100`），仪表 `10003` 为升级通道、`10010` 为 MJPEG 投屏通道
 
+## 同车型直接刷写流程（先通过只读检查）
+
+> 下面每一步都假设「刷写前必读」已读完，并且只读检查全部通过。命令里的 `<车机IP>:5557` 换成你车机的 adb 地址。
+
+1. **只读检查（必须，退出码 0 才继续）**
+   ```sh
+   cd instrument
+   python probe_instrument.py --serial <车机IP>:5557 --adb adb --update-bin update.bin
+   ```
+2. **用仓库自带原厂固件生成补丁安装包**（无需自备 `update.bin`）
+   ```sh
+   python build_q100_patch.py
+   python make_install_zip.py
+   ```
+   产物：`build/update_q100_v1.bin`（打好补丁的仪表固件）、`build/patch_q100_v2.zip`、`build/frames_patch/`（0x71/0x73/0x74 刷写帧）。
+3. **上传并做条件检查（这一步还不写仪表 flash）**
+   ```powershell
+   pwsh ./install_q100_patch.ps1 -Serial <车机IP>:5557
+   ```
+   必须每一步 ack 都通过，最后出现 `[OK] upload + condition check done; ready for 0x74` 再继续。
+4. **正式刷仪表（0x71 → 0x73 → 0x74）**
+   ```powershell
+   pwsh ./install_q100_patch.ps1 -Serial <车机IP>:5557 -Go74
+   ```
+   0x74 发送后仪表约 45–65 秒处理并自动重启；脚本等 120 秒后自动发 0x70 做存活检查，最后打印 `DONE`。
+5. **部署车机侧**：按下面「构建」2)–4) 和「部署（车机 adb root）」两节编译并推送 `q100_host`、`srvd.dex`、frida 脚本、看门狗脚本。
+6. **验证**：仪表重启后先确认原厂界面正常；点「辅助行车」SR 应投到仪表全屏，点「辅助泊车」应回到车机显示。冷启动第一次投屏要等约 2 分钟（看门狗 v19 冷启动闸门）。
+
 ## 构建
 
 ### 1) 仪表补丁
 
-依赖：Python 3、`pip install ziglang pyelftools`；自备原厂 `update.bin` 放到 `instrument/update.bin`（或用环境变量 `Q100_ORIG_UPDATE` 指定路径）。
+依赖：Python 3、`pip install ziglang pyelftools`。原厂 `update.bin` 已随仓库放在 `instrument/update.bin`，可直接构建；也可用环境变量 `Q100_ORIG_UPDATE` 指向你自己备份的原厂固件。
 
 ```sh
 cd instrument
@@ -175,8 +212,9 @@ python probe_instrument.py --update-bin update.bin
 
 ## 重要说明 / 不包含的内容
 
-- 仓库**不包含**任何原厂或第三方专有二进制：原厂固件 `update.bin`、`SGMWAuto.apk`（辅助行车）、`frida` 二进制、eMMC 备份、车辆/日志数据、编译产物均不在此仓库。
-- `build_q100_patch.py` 校验原厂 `update.bin` 的 MD5 后才工作；没有原厂固件无法产出补丁包。
+- 仓库**包含原厂仪表固件 `instrument/update.bin`**（未修改的原厂 UPDF，18,344,320 字节，MD5 `1a6202c18426bebf611ea40c386630f5`），仅用于同版本车型生成补丁和恢复参考；版权归原厂/供应商所有，请勿商用或二次分发。
+- 仓库**不包含**其他专有二进制：`SGMWAuto.apk`（辅助行车，从你车机里自行提取）、`frida` 二进制、eMMC 备份、车辆/日志数据、编译产物。
+- `build_q100_patch.py` 会校验原厂 `update.bin` 的大小 / MD5 / CRC / 两个 hook 原始指令 / 0xFF 代码洞，全部通过才会产出补丁；只改两个 BL hook 地址和 0xFF 代码洞，其余字节不变。
 - 修改仪表固件存在风险（依赖 0x71/0x73/0x74 升级链路及原厂固件自带的回退机制）；操作前请确认你手里有原始 eMMC dump 或恢复包，并理解每一步在做什么。
 - 代码中出现的 `192.168.2.99/100`、`127.0.0.1:9998/10010` 是仪表-车机 NCM 链路与本机回环的固定地址，不涉及个人网络信息。
 
