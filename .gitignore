@@ -1,16 +1,16 @@
 # build outputs
-instrument/build/
+q100/instrument/build/
 yunhai/build/
-host/q100_host
-host/*.o
-host/*.exe
-srvd/classes/
-srvd/out/
-srvd/*.dex
+q100/host/q100_host
+q100/host/*.o
+q100/host/*.exe
+q100/srvd/classes/
+q100/srvd/out/
+q100/srvd/*.dex
 
 # frida compiled bundles / node modules
-frida/node_modules/
-frida/*.compiled.js
+q100/frida/node_modules/
+q100/frida/*.compiled.js
 
 # python
 __pycache__/
