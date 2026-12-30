@@ -38,6 +38,18 @@
 #     (v18 之前冷启动 boot_completed -> 首帧 ~98 s; 现 110 s + 管线 ~20 s ≈ 130 s, 比原来晚 ~30 s.)
 #   - 主循环里每次要 start_pipeline 前也先确认 autoivi 已就绪(autoivi_ready), 避免投屏链路
 #     先起完而辅助行车还没起来 (最长等 120 s, 超时打 WARN 照常启动, 不卡死).
+#
+# 2026-12-30 v20 (sleep/wake gate):
+#   - 12-30 12:05 复现: 熄火车机只是 suspend (boot_id 不变 -> v19 cold_boot 闸门不触发),
+#     休眠 48 分钟后唤醒, 看门狗从休眠前循环中途继续跑, 立即起 q100_host / 给刚起来的 autoivi
+#     挂 hooks; 同时旧 dsh_boot_autostart 残留进程(改名 .rc.disabled 仍被 Android 9 init 解析)
+#     唤醒后自己点分屏+辅助行车, 把 AutoActivity 拉到主屏分屏里 -> SrVd 虚拟屏收不到帧
+#     (host 0 frames) -> autoivi 又发 AUTO_PARKING_OUT -> park handover, 仪表始终没有 SR.
+#   - v20: watchdog 主循环维护 TICK_FILE, 每次迭代写 date +%s. 若循环间隔 > SLEEP_GAP_THRESH
+#     说明系统休眠/挂起过 -> wake gate: 清旧 park/relayout 标志, 停掉残留 host/SrVd, 等
+#     autoivi 就绪 -> start_pipeline 重建整条管线 (不用休眠前的旧虚拟屏/半截状态硬撑).
+#     长耗时操作(wait_autoivi_ready / apply_autoivi_hooks / relayout / stall diag)结束会刷新
+#     TICK_FILE, 避免被误判为休眠唤醒.
 export PATH=/sbin:/system/sbin:/system/bin:/system/xbin
 LOG=/data/local/dsh/sr_boot.log
 mkdir -p /data/local/dsh
@@ -61,6 +73,10 @@ COLD_BOOT_EXTRA=30     # 用户要求: 冷启动额外延迟 30 s
 COLD_BOOT_TOTAL=110    # boot_completed 后到 start_pipeline 的总等待(秒):
                        #   20 s 原有等待 + 30 s 额外延迟 + 60 s 抵消 v18 管线提速(原 ~78 s -> 现 ~18 s)
 COLD_BOOT_AUTIVI_TMO=240   # 冷启动等 autoivi 启动成功的最长时间(秒)
+
+# v20 sleep/wake gate
+TICK_FILE=/data/local/dsh/sr_boot_tick
+SLEEP_GAP_THRESH=25        # 主循环间隔超过这个秒数 = 系统休眠唤醒(正常一轮 3-10 s)
 
 has_srvd()    { ps -ef | grep -q '[S]rVd --w 1024'; }
 has_host()    { ps -ef | grep -q '[q]100_host --srfull'; }
@@ -246,6 +262,30 @@ attach_guard_only() {
   sleep 2
 }
 
+# v20: 休眠唤醒门控 —— 熄火后车机多是 suspend 而不是 Android 重启 (boot_id 不变),
+# v19 冷启动闸门不会触发. 检测到主循环间隔异常后: 清旧标志, 停掉休眠前残留的 host/SrVd,
+# 等 autoivi 就绪, 再 start_pipeline 整条重建 (autoivi 由 SrVd 的 am start --display 77 重新拉起).
+wake_from_sleep_gate() {
+  _gap=$1
+  log "wake from sleep: loop gap ${_gap}s -> wake gate (reset stale pipeline, wait autoivi, rebuild)"
+  rm -f $PARK_REQ $PARK_EXIT $PARK_MODE $RELAYOUT
+  kill $(pidof q100_host) 2>/dev/null
+  SV=$(pgrep -f '[S]rVd --w 1024' | head -1)
+  [ -n "$SV" ] && kill $SV
+  sleep 1
+  if wait_autoivi_ready 60; then
+    log "wake gate: autoivi ready pid=$(pidof com.dji.autoivi)"
+  else
+    log "wake gate: WARN autoivi not ready after 60s -> start SR pipeline anyway"
+  fi
+  date +%s > "$TICK_FILE"
+  start_pipeline
+  LAST_PID=""
+  STALE_CNT=0
+  PARK_ABSENT=0
+  date +%s > "$TICK_FILE"
+}
+
 # MultiManagerService guard: drop 车机"辅助行车" 分屏请求 (防 system_server split+虚拟屏 崩溃)
 attach_mms_guard() {
   MPID=$(pidof com.example.multimanagerservice)
@@ -289,7 +329,23 @@ LAST_PID=""
 PARK_ABSENT=0
 PARK_SINCE=0
 STALE_CNT=0
+# v20: init tick right before main loop (avoid a false wake-gate on startup)
+date +%s > "$TICK_FILE"
 while true; do
+  # ---- v20: sleep/wake detection ----
+  NOW_TS=$(date +%s)
+  PREV_TS=$(cat "$TICK_FILE" 2>/dev/null)
+  if [ -n "$PREV_TS" ]; then
+    LOOP_GAP=$((NOW_TS - PREV_TS))
+    if [ "$LOOP_GAP" -gt "$SLEEP_GAP_THRESH" ]; then
+      echo "$NOW_TS" > "$TICK_FILE"
+      wake_from_sleep_gate "$LOOP_GAP"
+      sleep 2
+      continue
+    fi
+  fi
+  echo "$NOW_TS" > "$TICK_FILE"
+
   # ---- keep MultiManagerService guard alive ----
   if ! mms_guard_alive; then
     attach_mms_guard
@@ -354,8 +410,10 @@ while true; do
         log "WARN: autoivi not ready after 120s -> start pipeline anyway"
       fi
     fi
+    date +%s > "$TICK_FILE"
     start_pipeline
     LAST_PID=""
+    date +%s > "$TICK_FILE"
   fi
 
   # 2026-12-28 20:50: frame-stall self-heal (v18: heartbeat = trace.log mtime, 8 s x 2 loops @ 3 s).
@@ -374,10 +432,12 @@ while true; do
           if [ $STALE_CNT -ge 2 ]; then
             log "frame stall: trace.log stale $((NOWS - MT))s (host up $((NOWS - HS))s) -> diag + rebuild pipeline"
             capture_stall_diag
+            date +%s > "$TICK_FILE"
             stop_pipeline
             LAST_PID=""
             STALE_CNT=0
             sleep 2
+            date +%s > "$TICK_FILE"
             continue
           fi
         else
@@ -439,6 +499,7 @@ while true; do
       done
       log "relayout done resize=$ok setres=$sr_ok"
       sleep 2
+      date +%s > "$TICK_FILE"
       continue
     fi
   fi
@@ -449,7 +510,9 @@ while true; do
       log "guard already attached (pid $PID), skip hooks"
     else
       apply_autoivi_hooks "$PID"
-      if [ $? -ne 0 ]; then
+      _hook_rc=$?
+      date +%s > "$TICK_FILE"
+      if [ $_hook_rc -ne 0 ]; then
         log "apply hooks failed -> pipeline killed for rebuild"
         LAST_PID=""
         continue

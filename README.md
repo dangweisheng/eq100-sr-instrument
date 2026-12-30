@@ -64,7 +64,7 @@ frida/
   mms_guard.js              拦截 MultiManagerService 的辅助行车强制分屏请求
   package.json              frida-compile 依赖
 sr_boot/
-  dsh_sr_boot.sh            车机侧看门狗（v19：冷启动闸门、自愈、现场抓取、泊车交接）
+  dsh_sr_boot.sh            车机侧看门狗（v20：冷启动/休眠唤醒闸门、自愈、现场抓取、泊车交接）
   dsh_sr_boot.rc            init 服务定义
 ```
 
@@ -100,7 +100,7 @@ sr_boot/
    ```
    0x74 发送后仪表约 45–65 秒处理并自动重启；脚本等 120 秒后自动发 0x70 做存活检查，最后打印 `DONE`。
 5. **部署车机侧**：按下面「构建」2)–4) 和「部署（车机 adb root）」两节编译并推送 `q100_host`、`srvd.dex`、frida 脚本、看门狗脚本。
-6. **验证**：仪表重启后先确认原厂界面正常；点「辅助行车」SR 应投到仪表全屏，点「辅助泊车」应回到车机显示。冷启动第一次投屏要等约 2 分钟（看门狗 v19 冷启动闸门）。
+6. **验证**：仪表重启后先确认原厂界面正常；点「辅助行车」SR 应投到仪表全屏，点「辅助泊车」应回到车机显示。真冷启动第一次投屏要等约 2 分钟（看门狗 v19 冷启动闸门）；熄火后车机通常只是休眠（`boot_id` 不变），v20 的 wake gate 会在休眠唤醒后清掉旧管线并重建。
 
 ## 构建
 
@@ -202,10 +202,13 @@ python probe_instrument.py --update-bin update.bin
 
 之后 `setprop ctl.start dsh_sr_boot`（rc 会在系统 `late_start` 自动拉起；改脚本后要 `setprop ctl.stop dsh_sr_boot; setprop ctl.start dsh_sr_boot` 重新加载，因为 sh 会缓存函数）。
 
+> 注意：如果车机上还留着以前的开机自动分屏/自动开辅助行车/导航脚本 `/system/etc/init/dsh_boot_autostart.rc`（或 `.rc.disabled`），**必须把这个 rc 文件移出 `/system/etc/init/` 目录**并 `setprop ctl.stop dsh_boot_autostart`。Android 9 的 init 连 `.rc.disabled` 也会解析，单纯改名不会禁用；残留服务在休眠唤醒后会自己点分屏并把 AutoActivity 拉回主屏，导致 SrVd 虚拟屏收不到帧、仪表没有 SR。
+
 看门狗做的核心事情（详细见脚本注释）：
 
 - **启动管线**：`SrVd --w 1024 --h 384 --dpi 160 --port 9998 --fps 40` → 等 `AutoActivity` 窗口 → frida `resize`（LayoutParams 1024×384 + 归位）→ `setres`（Unity `SetResolution(1024,384,false)`）→ `autoivi_guard` → 启动 `q100_host --srfull --sf-native --srvd 127.0.0.1:9998 --fps 30 --quality 50 --enc-thread --trace ... --seconds 3600`。
 - **冷启动闸门（v19）**：用 `/proc/sys/kernel/random/boot_id` 对比 `/data/local/dsh/sr_boot_bootid` 区分真冷启动与同一次开机内的看门狗重启。冷启动时：`boot_completed` 后等 20 s → 等 `com.dji.autoivi` 启动成功（进程存在 + `AutoStateService` 已登记，连续两次确认）→ 额外再等 30 s → 补足提速后的总等待（`COLD_BOOT_TOTAL=110` s）→ 才开始起投屏链路。主循环每次起管线前也要求 autoivi 就绪。
+- **休眠唤醒闸门（v20）**：熄火后车机通常只是 suspend 而不是 Android 重启（`boot_id` 不变，v19 冷启动闸门不会触发）。看门狗主循环每轮把当前时间写进 `/data/local/dsh/sr_boot_tick`；若下一轮间隔超过 25 s（说明系统挂起过），走 wake gate：清掉旧 park/relayout 标志、停掉休眠前残留的 host/SrVd、等 autoivi 就绪后 `start_pipeline` 整条重建，避免用旧虚拟屏/半截状态硬撑导致仪表不出 SR。
 - **帧停滞自愈**：以 `trace.log` 修改时间做心跳，8 s × 2 次判定停帧 → 先抓现场（autoivi 线程栈 `debuggerd -b`、各日志尾部存 `/data/local/dsh/stall_diag_*.txt`，保留最近 5 份）→ 停管线 → 重建（v18 起平均约 20 s，旧版约 80 s）。
 - **泊车交接**：见上文架构部分。
 - **其它自愈**：autoivi pid 变化重挂 hooks；guard 掉了重挂；窗口尺寸漂移重建；host 死了重启。
@@ -222,4 +225,4 @@ python probe_instrument.py --update-bin update.bin
 
 - 仪表补丁：v18（全屏 SR 背景 + 原厂 UI luma-key + 夜间电池电量框修复）
 - `q100_host`：v20（srvd 停帧 `[STALL]` 日志）
-- `dsh_sr_boot.sh`：v19（冷启动闸门 + 帧停滞自愈提速 + 现场抓取）
+- `dsh_sr_boot.sh`：v20（冷启动闸门 + 休眠唤醒闸门 + 帧停滞自愈提速 + 现场抓取）
