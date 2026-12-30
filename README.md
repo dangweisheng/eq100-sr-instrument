@@ -4,6 +4,17 @@
 
 > 仅供个人技术研究与学习交流，非官方方案，与主机厂 / 供应商无关。涉及车辆仪表固件刷写，**风险自负**。
 
+## 宝骏云海 v1.09（实验性移植）
+
+已额外上传宝骏云海 v1.09（UPDF 头 `HV10410S0`）原厂固件与编译通过的 SR 补丁固件，源码与校验信息见 [`yunhai/README.md`](yunhai/README.md)：
+
+- `yunhai/firmware/update_v1.09_original.bin`：云海 v1.09 原厂 `update.bin`（20,228,032 B，MD5 `ad67fe652fb02d19abc415de5fff6871`）
+- `yunhai/firmware/update_v1.09_sr_patch.bin`：移植编译的 SR 补丁固件（MD5 `02df314488c1c1a0e2e5f253c1948e1a`）
+- `yunhai/firmware/patch_yunhai_v1.09.zip`：补丁内层安装包（MD5 `110d30d28ff5b51b2f2c82edb4efb9c0`）
+- `yunhai/firmware/yunhai_v1.09_original_upgrade.zip`：原厂完整升级包（MD5 `cf9b43b068c34ae7a13522c03b98691b`）
+
+> ⚠️ 云海版本仅完成静态符号/地址移植与编译校验，**尚未实车验证**；UI 抠图位置暂沿用云朵 v18 参数，刷写前请务必备份并确认可恢复。
+
 ## ⚠️ 刷写前必读
 
 - **仓库已附带原厂仪表固件 `instrument/update.bin`**：18,344,320 字节，MD5 `1a6202c18426bebf611ea40c386630f5`，CRC32/MPEG-2 `0xA088A2A2`，是未修改的原厂 UPDF 固件，用来生成同版本补丁以及作为同版本车型的恢复素材。
@@ -66,6 +77,13 @@ frida/
 sr_boot/
   dsh_sr_boot.sh            车机侧看门狗（v20：冷启动/休眠唤醒闸门、自愈、现场抓取、泊车交接）
   dsh_sr_boot.rc            init 服务定义
+yunhai/                     宝骏云海 v1.09 实验性移植
+  README.md                 云海版文件校验与移植说明
+  build_yunhai_patch.py     校验云海原厂固件并编译补丁 update.bin
+  make_install_zip.py       打包云海补丁内层 zip
+  src/vid10010_yunhai.c     云海补丁源码（由云朵 v18 移植）
+  src/yunhai.ld             链接脚本（RX @ 0x20290000）
+  firmware/                 云海原厂固件、补丁固件与升级包
 ```
 
 ## 已验证环境

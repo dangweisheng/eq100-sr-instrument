@@ -1,5 +1,6 @@
 # build outputs
 instrument/build/
+yunhai/build/
 host/q100_host
 host/*.o
 host/*.exe
