@@ -6,6 +6,12 @@
 
 把车机 `com.dji.autoivi`（辅助行车 SR 画面）输出投到 **宝骏云朵 EQ100 全液晶仪表** 的最底层作为行车背景；原厂 UI 保留在上层。架构与看门狗见 [docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md)。
 
+## 实车效果（云朵 EQ100）
+
+![云朵 EQ100 SR 实车效果 · 暗色主题](../screenshots/q100-sr-dark.png)
+
+![云朵 EQ100 SR 实车效果 · 亮色主题](../screenshots/q100-sr-light.png)
+
 > 以下命令默认**在仓库根目录**执行；`<车机IP>:5557` 换成你车机的 adb 地址，`<adb>` 换成 adb 路径。
 
 ## 已验证环境

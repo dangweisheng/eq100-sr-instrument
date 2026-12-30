@@ -14,6 +14,14 @@
 > **云朵已实车测试。云海没有实车测试。**
 > 云海目前只是实验性移植；请勿把云朵的刷写步骤直接套用到云海。详细见 [docs/STATUS.md](docs/STATUS.md)。
 
+## 实车效果（宝骏云朵 EQ100）
+
+以下为**宝骏云朵 EQ100 实车**的 SR 投屏效果（SR 全屏背景 + 原厂 UI；暗色 / 亮色主题）。**云海 v1.09 没有实车测试，暂无云海实车效果图。**
+
+| 暗色主题 | 亮色主题 |
+|---|---|
+| ![云朵 EQ100 SR 实车效果 · 暗色主题](screenshots/q100-sr-dark.png) | ![云朵 EQ100 SR 实车效果 · 亮色主题](screenshots/q100-sr-light.png) |
+
 ## 按车型进入
 
 - **宝骏云朵 EQ100（已实车测试）** → [q100/README.md](q100/README.md)：只读检查、刷写流程、构建、车机侧部署
@@ -31,6 +39,9 @@ docs/
   ARCHITECTURE.md      架构、看门狗、泊车交接
   SAFETY.md            风险、版权、范围
   CHANGELOG.md         版本对应与项目整理记录
+screenshots/
+  q100-sr-dark.png     云朵 EQ100 实车效果（暗色主题）
+  q100-sr-light.png    云朵 EQ100 实车效果（亮色主题）
 q100/                  宝骏云朵 EQ100（已实车测试）
   README.md            云朵刷写 / 构建 / 部署指南
   instrument/          v18 仪表补丁、原厂 update.bin、刷写 / 只读检查脚本

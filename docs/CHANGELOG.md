@@ -19,6 +19,7 @@
   - ✅ **宝骏云朵 EQ100：已实车测试**
   - ⚠️ **宝骏云海 v1.09：没有实车测试**；无刷写脚本、无实车结论，只有静态移植与编译校验
 - 云海固件全部保留在 `yunhai/firmware/`，未重新生成或改写哈希。
+- 新增两张**云朵 EQ100 实车效果图**（`screenshots/q100-sr-dark.png` / `q100-sr-light.png`），在根 README、`q100/README.md` 与 `docs/STATUS.md` 中引用；云海没有实车效果图。
 
 ## 云海 v1.09 实验性移植（commit `fca520c`，2026-12-30）
 

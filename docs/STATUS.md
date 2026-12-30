@@ -32,6 +32,8 @@
 - 车机侧 `q100_host` / `SrVd` / Frida resize、setres、guard / `dsh_sr_boot.sh` 看门狗
 - 辅助行车 SR 投屏到仪表、泊车时的管线交接、休眠唤醒/冷启动闸门等流程（详见 [ARCHITECTURE.md](ARCHITECTURE.md)）
 
+实车效果图：[暗色主题](../screenshots/q100-sr-dark.png) · [亮色主题](../screenshots/q100-sr-light.png)（均为云朵 EQ100 实车；云海没有实车效果图）。
+
 实车环境：
 
 - 宝骏云朵 EQ100，车机 Android 9（API 28），已 root
