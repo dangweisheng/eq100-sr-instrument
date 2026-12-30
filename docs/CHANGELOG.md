@@ -44,4 +44,11 @@
 - `cac6262` Initial commit: Baojun Yunduo EQ100 instrument SR cast bridge
 - `fca520c` Add Baojun Yunhai v1.09 firmware and experimental SR patch port
 
+## 2026-12-30 追加：构建工具文档与依赖清单
+
+- 新增 [BUILD-TOOLS.md](BUILD-TOOLS.md)：各组件工具矩阵、安装、本机实测记录、工具二进制不入仓的原因
+- 新增 `requirements.txt`（`ziglang==0.17.1`、`pyelftools==0.33`）与 `android-sdk-packages.txt`（android-36 / build-tools 35.0.0 / platform-tools）
+- 根 README、q100/README、yunhai/README 增加构建工具入口；未改固件/源码逻辑
+- 本机验证：Q100/云海补丁与 zip 构建成功；`q100_host`（Zig）成功；`SrVd` javac+d8（android-36）成功
+
 > 具体 commit 时间与 diff 以 GitHub 仓库的 git 历史为准。

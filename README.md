@@ -29,16 +29,20 @@
 - **架构 / 看门狗 / 泊车交接** → [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - **安全、版权与不包含内容** → [docs/SAFETY.md](docs/SAFETY.md)
 - **版本对应与整理记录** → [docs/CHANGELOG.md](docs/CHANGELOG.md)
+- **构建工具 / 版本 / 安装** → [docs/BUILD-TOOLS.md](docs/BUILD-TOOLS.md)
 
 ## 仓库结构
 
 ```text
 README.md
+requirements.txt        Python 依赖：ziglang==0.17.1、pyelftools==0.33
+android-sdk-packages.txt SDK 组件：platforms;android-36 / build-tools;35.0.0 / platform-tools
 docs/
   STATUS.md            实车验证状态（必读）
   ARCHITECTURE.md      架构、看门狗、泊车交接
   SAFETY.md            风险、版权、范围
   CHANGELOG.md         版本对应与项目整理记录
+  BUILD-TOOLS.md       构建工具、版本、安装、版权说明
 screenshots/
   q100-sr-dark.png     云朵 EQ100 实车效果（暗色主题）
   q100-sr-light.png    云朵 EQ100 实车效果（亮色主题）
@@ -58,6 +62,20 @@ yunhai/                宝骏云海 v1.09（未实车测试）
 ```
 
 `q100/` 里的 `host/srvd/frida/sr_boot` 是车机侧实现，目前只在云朵 EQ100 上实车验证；**云海是否可直接复用这些车机侧脚本，尚无实车结论**。
+
+## 构建工具
+
+不需要 Android Studio / Gradle / NDK。工具按组件分：
+
+| 组件 | 工具 |
+|---|---|
+| 云朵/云海仪表补丁 | **Python 3** + `pip install -r requirements.txt`（`ziglang==0.17.1`、`pyelftools==0.33`） |
+| `q100_host`（aarch64） | **Zig**（`zig cc`） |
+| `SrVd` → `srvd.dex` | **JDK 17** + Android SDK 的 `android.jar` + `d8.jar` |
+| Frida 脚本 | **Node.js + npm** + `frida-compile`（`q100/frida/package.json`） |
+| 刷写 / 只读检查 | **PowerShell 7** + **adb** + Python 3 |
+
+完整清单、实测版本组合、安装命令和“为什么工具二进制不进仓库”见 **[docs/BUILD-TOOLS.md](docs/BUILD-TOOLS.md)**；SDK 组件见 **[android-sdk-packages.txt](android-sdk-packages.txt)**。
 
 ## 已包含的固件
 

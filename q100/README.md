@@ -56,6 +56,8 @@
 
 ## 构建
 
+> 完整工具/版本/安装/版权说明见 [docs/BUILD-TOOLS.md](../docs/BUILD-TOOLS.md)，Python 依赖见 `requirements.txt`，SDK 组件清单见 `android-sdk-packages.txt`。
+
 ### 1) 仪表补丁
 
 依赖：Python 3、`pip install ziglang pyelftools`。原厂 `update.bin` 已随仓库放在 `q100/instrument/update.bin`，可直接构建；也可用环境变量 `Q100_ORIG_UPDATE` 指向你自己备份的原厂固件。

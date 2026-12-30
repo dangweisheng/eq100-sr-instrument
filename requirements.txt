@@ -1,0 +1,4 @@
+# Python dependencies for q100/instrument and yunhai patch builds.
+# Tested 2026-12-30 with Python 3.12.14.
+ziglang==0.17.1
+pyelftools==0.33

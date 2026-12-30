@@ -35,7 +35,7 @@
 
 ## 重新编译
 
-依赖：Python 3、`pip install ziglang pyelftools`。以下命令在仓库根目录执行：
+依赖：Python 3、`pip install -r requirements.txt`（`ziglang==0.17.1`、`pyelftools==0.33`）；完整工具/安装说明见 [docs/BUILD-TOOLS.md](../docs/BUILD-TOOLS.md)。以下命令在仓库根目录执行：
 
 ```sh
 cd yunhai
