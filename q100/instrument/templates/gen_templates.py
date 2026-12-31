@@ -1,6 +1,8 @@
 # Generates q100_templates.inc from OEM layer captures / ROMA assets.
 #   day_power_layer.png : day-theme UI layer capture (1280x480) for the power page
 #   tire_car_night.png  : OEM TirePressure_Car1.png (112x206 RGBA, night theme)
+#   seatbelt1_mask.png  : OEM ICON_SeatBelt.png silhouette (40x40)
+#   seatbelt2_mask.png  : OEM ICON_SeatBelt2.png silhouette (40x40)
 import sys, struct
 from pathlib import Path
 from PIL import Image
@@ -32,6 +34,11 @@ def load_day_mask():
     m = 3
     for (x, y, w, h) in dynamic:
         T[max(0, y - m):min(H, y + h + m), max(0, x - m):min(W, x + w + m)] = False
+    # Seatbelt prompts are removed dynamically (icon-shaped clear only when the red icon is
+    # present); never bake their silhouette into the day template, otherwise a dark icon-shaped
+    # blob would be restored on night pages while the icon is hidden.
+    T[6:50, 210:254] = False   # ICON_SeatBelt  @ 212,8 40x40
+    T[6:50, 258:302] = False   # ICON_SeatBelt2 @ 260,8 40x40
     return T
 
 def load_tire_mask():
@@ -43,9 +50,37 @@ def load_battery_mask(T):
     # BatterySoc_bg plate silhouette (111x41) from the same day-theme keep mask.
     return T[428:469, 67:178]
 
+def load_seat_mask(name):
+    a = np.array(Image.open(here / name).convert("L"))
+    assert a.shape == (40, 40), a.shape
+    return a > 0
+
+def emit_seat_mask(C, macro, x0, M):
+    C.append(f"#define Q100_{macro}_X0 {x0}U")
+    C.append(f"#define Q100_{macro}_Y0 8U")
+    C.append(f"#define Q100_{macro}_W 40U")
+    C.append(f"#define Q100_{macro}_H 40U")
+    C.append(f"#define Q100_{macro}_STRIDE 5U")
+    arr = f"g_{macro.lower()}_mask"
+    C.append(f"static const uint8_t {arr}[{5 * 40}] = {{")
+    bits = []
+    for y in range(40):
+        for bx in range(5):
+            v = 0
+            for k in range(8):
+                x = bx * 8 + k
+                if x < 40 and M[y, x]:
+                    v |= 0x80 >> k
+            bits.append(v)
+    for i in range(0, len(bits), 16):
+        C.append("    " + ", ".join(f"0x{v:02X}U" for v in bits[i:i+16]) + ",")
+    C.append("};")
+
 def main():
     T = load_day_mask()
     Tbatt = load_battery_mask(T)
+    S1 = load_seat_mask("seatbelt1_mask.png")
+    S2 = load_seat_mask("seatbelt2_mask.png")
     offs = [0]
     runs = []
     for y in range(H):
@@ -113,9 +148,13 @@ def main():
     for i in range(0, len(bbits), 16):
         C.append("    " + ", ".join(f"0x{v:02X}U" for v in bbits[i:i+16]) + ",")
     C.append("};")
+    C.append("")
+    C.append("/* OEM seatbelt icon silhouettes (40x40, 5 bytes/row, MSB-first). */")
+    emit_seat_mask(C, "SEAT1", 212, S1)
+    emit_seat_mask(C, "SEAT2", 260, S2)
     C.append("#endif /* Q100_TEMPLATES_INC */")
     (src / "q100_templates.inc").write_text("\n".join(C) + "\n", encoding="ascii")
-    print(f"wrote q100_templates.inc: day runs={len(runs)}, day px={int(T.sum())}, car px={int(Tcar.sum())}, batt px={int(Tbatt.sum())}")
+    print(f"wrote q100_templates.inc: day runs={len(runs)}, day px={int(T.sum())}, car px={int(Tcar.sum())}, batt px={int(Tbatt.sum())}, seat1 px={int(S1.sum())}, seat2 px={int(S2.sum())}")
 
 if __name__ == "__main__":
     Tcar = load_tire_mask()

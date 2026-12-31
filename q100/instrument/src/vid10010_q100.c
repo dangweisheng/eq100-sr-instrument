@@ -216,14 +216,9 @@ typedef struct {
 #define M2_ADAS_Y1              480U
 
 /* 2026-12-31: seatbelt reminder icons (ICON_SeatBelt x212..251, ICON_SeatBelt2 x260..299,
- * y8..47) are not keyed over the SR background in either theme: clear alpha there after the
- * day/night rules + day template so the SR scene shows through instead of the belt prompt.
- * Rect stays clear of neighbours: BatteryHeat ends x=203, DoorOpen starts x=307,
- * row-2 ChargingLine/ChargingStatus start y=52. */
-#define M2_SEATBELT_X0          208U
-#define M2_SEATBELT_X1          304U
-#define M2_SEATBELT_Y0          6U
-#define M2_SEATBELT_Y1          50U
+ * y8..47).  Clear them by their OEM icon silhouettes only when the red icon is actually
+ * present; never clear a bounding rectangle, because when Bg_MaskAlarm (top 60 px alarm
+ * mask) is visible a rectangular clear punches a visible square hole in it. */
 
 /* v5/v7: keep the OEM centre popup (text + bubble background) inside the wiped ADAS zone.
  * OEM popup widgets (all x 484..796, h 48): ADAS_Popups y191..239, Motormeter_Popups y284..332
@@ -964,13 +959,16 @@ __asm__(
 );
 #include "q100_templates.inc"
 
-/* v23: page classification for night theme.
- * v22 probed all four tire digit boxes; on the motor page (subpage3) the bottom-left box
- * overlaps the "电池电流" label and the top-right box overlaps the active power arc on the
- * power page, so those pages were misclassified as tire page and got the tire car mask.
- * Use only the top-left TirePressure_LFdata box (100,191,39,24), which is empty dark page
- * background on both power (subpage1) and motor (subpage3) pages.
- * Motor page is detected by Voltage_text (82,262,90,40), also blank on power/tire pages. */
+/* v24: page classification for night theme.
+ * v22 probed all four tire digit boxes; those overlapped the motor page "电池电流" label and
+ * the power page active power arc, so pages were misclassified as tire.  v23 reduced the tire
+ * probe to TirePressure_LFdata (100,191,39,24), which is blank on power/motor pages.
+ * v23's motor probe Voltage_text (82,262,90,40) overlapped the dynamic Power_data widget
+ * (30,232,204,100): when the power digits grew wider (2+ digits / minus sign) they reached
+ * into x82..172 and the power page was intermittently classified as motor, dropping the
+ * power-page day template (the "输出功率" background bar flickered on/off).  Probe instead
+ * the static "电机转速" label (MotorSpeed_text) at y231..250, which is above the power
+ * digits (glyph top y256) and blank on power/tire pages. */
 #define Q100_PAGE_BRIGHT_PX 16U
 static uint32_t night_box_bright(const uint32_t *fb, uint32_t x0, uint32_t y0,
                                  uint32_t w, uint32_t h, uint32_t th) {
@@ -999,7 +997,7 @@ static uint32_t night_is_tire_page(const uint32_t *fb, uint32_t th) {
     return night_box_bright(fb, 100U, 191U, 39U, 24U, th); /* TirePressure_LFdata */
 }
 static uint32_t night_is_motor_page(const uint32_t *fb, uint32_t th) {
-    return night_box_bright(fb, 82U, 262U, 90U, 40U, th); /* Voltage_text */
+    return night_box_bright(fb, 85U, 231U, 84U, 20U, th); /* MotorSpeed_text label "电机转速" */
 }
 static void m2_day_template_row(uint32_t *row, uint32_t y) {
     uint32_t i0 = g_day_row_off[y];
@@ -1038,12 +1036,60 @@ static void m2_battery_restore_row(uint32_t *row, uint32_t y) {
         }
     }
 }
-/* 2026-12-31: drop OEM seatbelt prompt pixels (both themes) so SR shows through. */
-static void m2_seatbelt_clear_row(uint32_t *row, uint32_t y) {
-    if (y < M2_SEATBELT_Y0 || y >= M2_SEATBELT_Y1) {
+/* v24: OEM seatbelt icon silhouettes + red-presence check.
+ * The icons are pure red (255,0,0) when shown; when hidden the area may contain the blue/red
+ * Bg_MaskAlarm top strip.  Detect each icon by finding >=32 pure-red pixels (R>=220, G<=60,
+ * B<=60) inside its own silhouette; the alpha-blended alarm mask always leaves G/B well above
+ * 60, so it cannot false-trigger.  Only when present, clear alpha on that icon's silhouette,
+ * so no rectangular hole is punched in the alarm mask. */
+#define Q100_SEAT_RED_MIN_R 220U
+#define Q100_SEAT_RED_MAX_GB 60U
+#define Q100_SEAT_PRESENT_MIN 32U
+static uint32_t m2_seatbelt_present(const uint32_t *fb, const uint8_t *mask,
+                                    uint32_t x0, uint32_t y0) {
+    uint32_t count = 0U;
+    for (uint32_t y = 0U; y < 40U; y++) {
+        const uint32_t *row = fb + (y0 + y) * FB_STRIDE_PIX + x0;
+        const uint8_t *m = mask + y * 5U;
+        for (uint32_t x = 0U; x < 40U; x++) {
+            if ((m[x >> 3] & (uint8_t)(0x80U >> (x & 7U))) == 0U) {
+                continue;
+            }
+            uint32_t px = row[x];
+            uint32_t r = (px >> 16) & 0xFFU;
+            uint32_t g = (px >> 8) & 0xFFU;
+            uint32_t b = px & 0xFFU;
+            if (r >= Q100_SEAT_RED_MIN_R && g <= Q100_SEAT_RED_MAX_GB &&
+                b <= Q100_SEAT_RED_MAX_GB) {
+                count++;
+                if (count >= Q100_SEAT_PRESENT_MIN) {
+                    return 1U;
+                }
+            }
+        }
+    }
+    return 0U;
+}
+static void m2_seatbelt_clear_mask(uint32_t *row, uint32_t y, const uint8_t *mask,
+                                   uint32_t x0, uint32_t y0, uint32_t w) {
+    if (y < y0 || y >= y0 + 40U) {
         return;
     }
-    m2_clear_alpha_row(row, M2_SEATBELT_X0, M2_SEATBELT_X1);
+    const uint8_t *m = mask + (y - y0) * 5U;
+    uint32_t *p = row + x0;
+    for (uint32_t x = 0U; x < w; x++) {
+        if ((m[x >> 3] & (uint8_t)(0x80U >> (x & 7U))) != 0U) {
+            p[x] &= 0x00FFFFFFU;
+        }
+    }
+}
+static void m2_seatbelt_clear_row(uint32_t *row, uint32_t y, uint32_t flags) {
+    if ((flags & 1U) != 0U) {
+        m2_seatbelt_clear_mask(row, y, g_seat1_mask, Q100_SEAT1_X0, Q100_SEAT1_Y0, Q100_SEAT1_W);
+    }
+    if ((flags & 2U) != 0U) {
+        m2_seatbelt_clear_mask(row, y, g_seat2_mask, Q100_SEAT2_X0, Q100_SEAT2_Y0, Q100_SEAT2_W);
+    }
 }
 
 static void apply_cutout_to_fb(uint32_t *fb) {
@@ -1070,6 +1116,10 @@ static void apply_cutout_to_fb(uint32_t *fb) {
         FN_DCACHE_CLEAN(s, e);
     } else if (mode == 2U) {
         uint32_t th = G_CUTOUT->thresh;
+        /* v24: check seatbelt icons on the raw OEM frame before any alpha/keying changes. */
+        uint32_t seat_flags = 0U;
+        if (m2_seatbelt_present(fb, g_seat1_mask, Q100_SEAT1_X0, Q100_SEAT1_Y0) != 0U) { seat_flags |= 1U; }
+        if (m2_seatbelt_present(fb, g_seat2_mask, Q100_SEAT2_X0, Q100_SEAT2_Y0) != 0U) { seat_flags |= 2U; }
         /* v11: DAY (white) theme branch.
          * The day theme OEM AWTK layer is the inverse of the night one: a light-blue page
          * (bg ~ (162..228, 208..241, 251..255)) with dark text / grey dial arcs / coloured icons.
@@ -1112,7 +1162,7 @@ static void apply_cutout_to_fb(uint32_t *fb) {
                     } else {
                         m2_day_row(row, 0U, FB_STRIDE_PIX);
                     }
-                    m2_seatbelt_clear_row(row, y);
+                    m2_seatbelt_clear_row(row, y, seat_flags);
                 }
                 FN_DCACHE_CLEAN((uint32_t)fb, (uint32_t)fb + FB_BYTES);
                 return;
@@ -1145,7 +1195,7 @@ static void apply_cutout_to_fb(uint32_t *fb) {
                 } else if (page_kind == 0U) {
                     m2_day_template_row(row, y);
                 }
-                m2_seatbelt_clear_row(row, y);
+                m2_seatbelt_clear_row(row, y, seat_flags);
                 continue;
             }
             /* y >= M2_ADAS_Y0 (114..479): night key on left/right, ADAS zone wipe, popup bubble. */
@@ -1222,7 +1272,7 @@ static void apply_cutout_to_fb(uint32_t *fb) {
             }
             /* v23: OEM battery plate silhouette (day template) replaces the old full-rect block. */
             m2_battery_restore_row(row, y);
-            m2_seatbelt_clear_row(row, y);
+            m2_seatbelt_clear_row(row, y, seat_flags);
         }
         FN_DCACHE_CLEAN((uint32_t)fb, (uint32_t)fb + FB_BYTES);
     }
