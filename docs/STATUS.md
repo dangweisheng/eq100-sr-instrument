@@ -4,7 +4,7 @@
 
 ## 一句话
 
-- ✅ **宝骏云朵 EQ100：已实车测试**（本仓库当前云朵 v18 方案）
+- ✅ **宝骏云朵 EQ100：已实车测试**（本仓库当前云朵 v19 仪表补丁 + v21 看门狗方案）
 - ⚠️ **宝骏云海 v1.09：没有实车测试**（仅静态地址移植、编译与固件校验）
 
 > **不要把“云海补丁编译通过 / MD5、CRC 对得上”当作“云海已经可用”。云海目前没有上过实车。**
@@ -16,7 +16,7 @@
 |---|---|---|
 | 实车测试 | ✅ **已实车测试** | ⚠️ **未实车测试 / 没有实车测试** |
 | 仪表固件基线 | `Q10000600HA0140006`（UPDF 头见 q100 指南） | `SW:V1.09`，UPDF 头 `HV10410S0` |
-| 补丁 | v18（全屏 SR 背景 + 原厂 UI luma-key + 夜间电池电量框修复） | 从云朵 v18 静态移植，未实车验证 |
+| 补丁 | v19（全屏 SR 背景 + 白天/黑夜分主题抠图；黑夜恢复功率弧线/灰阶胎压图形/完整电池底板） | 从云朵 v18 静态移植，未实车验证 |
 | 原厂固件 | `q100/instrument/update.bin` | `yunhai/firmware/update_v1.09_original.bin` + `mcuapp` + 原厂升级包 |
 | 补丁产物 | `build/update_q100_v1.bin` / `patch_q100_v2.zip` | `update_v1.09_sr_patch.bin` / `patch_yunhai_v1.09.zip` |
 | 只读兼容检查 | `q100/instrument/probe_instrument.py`（已用于云朵） | 无云海专用探测脚本/流程 |
@@ -28,8 +28,8 @@
 
 本仓库的云朵 EQ100 方案已经在实车上测试过，包括：
 
-- 仪表侧 v18 SR 补丁（全屏 SR 背景、luma-key 保留原厂 UI、夜间电池电量框修复）
-- 车机侧 `q100_host` / `SrVd` / Frida resize、setres、guard / `dsh_sr_boot.sh` 看门狗
+- 仪表侧 v19 SR 补丁（全屏 SR 背景、白天/黑夜分主题保留原厂 UI 前景与底板、完整电池底板）
+- 车机侧 `q100_host` / `SrVd` / Frida resize、setres、guard / `dsh_sr_boot.sh` v21 看门狗（含下电/充电停止投屏闸门）
 - 辅助行车 SR 投屏到仪表、泊车时的管线交接、休眠唤醒/冷启动闸门等流程（详见 [ARCHITECTURE.md](ARCHITECTURE.md)）
 
 实车效果图：[暗色主题](../screenshots/q100-sr-dark.png) · [亮色主题](../screenshots/q100-sr-light.png)（均为云朵 EQ100 实车；云海没有实车效果图）。

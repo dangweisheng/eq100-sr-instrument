@@ -292,6 +292,28 @@ typedef struct {
 #define M2_BATT_BG_MIN          31U
 #define M2_BATT_BG_MAX          60U
 
+/* v19 (2026-12-31): night-theme foreground preservation.
+ * The v18 night rule was a plain luma key (mx < 110 -> alpha 0), which wiped the dark OEM
+ * foreground along with the dark page background: the output-power dial arc (~(23,28,43), mx 34..55)
+ * and the grey battery plate/percentage (mx 56..104) disappeared ("黑夜主题功率输出/胎压显示缺失背景,
+ * 黑夜主题电池背景也有问题").  The day branch only clears the pale page background and keeps the
+ * grey/arc/plate foreground, which is why the day theme looked complete.
+ * Night page background is bluish-purple (b-r 15..36, mx 54..85).  Foreground classes:
+ *   - bright text/icons: mx >= th (110), same as before;
+ *   - dark dial arc: mx < 52, only inside the power-dial chevron box x220..410 y120..440
+ *     (outside that box dark page gradients would otherwise leak as opaque noise);
+ *   - neutral grey mid-tones (tire-pressure car/value graphics, dim labels): mx 64..109 && b-r <= 14;
+ *     the night page background has b-r >= 15 almost everywhere, so this stays clean;
+ *   - battery gauge box: keep the whole plate opaque (the old m2_batt_row keyed 31..59 and cut the
+ *     plate's right edge/corners, leaving only the green bar and text floating on SR background). */
+#define M2_NIGHT_ARC_X0         220U
+#define M2_NIGHT_ARC_X1         410U
+#define M2_NIGHT_ARC_Y0         120U
+#define M2_NIGHT_ARC_Y1         440U
+#define M2_NIGHT_ARC_MAX        52U
+#define M2_NIGHT_GREY_MIN       64U
+#define M2_NIGHT_GREY_BR        14
+
 /* ---- q100 RAM globals (verified by static disassembly, 第六轮) ----
  * q100 vbuf slot table @0x2207DC38: 2 slots x 8 B {u32 addr; u32 state;}  (state: 0 free / 1 taken / 2 displayed)
  * F510S-only heap min/alloc/free counters and bootanim-done flag have no located q100 counterpart -> 0 / 1 in telemetry.
@@ -575,8 +597,8 @@ static int32_t is_valid_fb_pool(uint32_t base, uint32_t fb_addr) {
  * same predicate as v10), day rule (8 px/iter).  AAPCS: d8-d15 preserved where used. */
 extern void m2_opaque_row_asm(uint32_t *row, uint32_t x0, uint32_t x1);
 extern void m2_clear_alpha_row_asm(uint32_t *row, uint32_t x0, uint32_t x1);
-extern void m2_thresh_row_asm(uint32_t *row, uint32_t x0, uint32_t x1, uint32_t th);
 extern void m2_day_row_asm(uint32_t *row, uint32_t x0, uint32_t x1);
+extern void m2_night_row_asm(uint32_t *row, uint32_t x0, uint32_t x1, uint32_t th);
 extern uint32_t pop_band_has_text_asm(const uint32_t *fb, uint32_t y0, uint32_t y1, uint32_t th);
 
 _Static_assert(M2_POP_X0 == 484U && M2_POP_X1 == 796U, "asm pop probe expects x 484..796 (39x8 px)");
@@ -588,25 +610,17 @@ static void m2_opaque_row(uint32_t *row, uint32_t x0, uint32_t x1) {
 static void m2_clear_alpha_row(uint32_t *row, uint32_t x0, uint32_t x1) {
     m2_clear_alpha_row_asm(row, x0, x1);
 }
-static void m2_thresh_row(uint32_t *row, uint32_t x0, uint32_t x1, uint32_t th) {
-    if (th > 255U) {
-        m2_clear_alpha_row_asm(row, x0, x1);
-        return;
-    }
-    m2_thresh_row_asm(row, x0, x1, th);
-}
 static void m2_day_row(uint32_t *row, uint32_t x0, uint32_t x1) {
     m2_day_row_asm(row, x0, x1);
+}
+static void m2_night_row(uint32_t *row, uint32_t x0, uint32_t x1, uint32_t th) {
+    m2_night_row_asm(row, x0, x1, th);
 }
 static uint32_t pop_band_has_text(const uint32_t *fb, uint32_t y0, uint32_t y1, uint32_t th) {
     return pop_band_has_text_asm(fb, y0, y1, th);
 }
-/* v18 (2026-12-29): the v17 NEON rewrite dropped the v6/v14 battery-gauge box rule; full-screen
- * luma-key (th=110) then cleared the dark "44%" text (maxRGB<=30) and the grey plate (mx 60..109),
- * leaving only the bright green bar -> user: "仪表电池电量又看不到了".
- * Rule identical to v14: inside 68..175 x 427..468 keep mx<=30 (dark text) and mx>=60 (plate/green),
- * clear only the 31..59 page background so the SR shows through around the widget. */
-static void m2_batt_row(uint32_t *row, uint32_t x0, uint32_t x1) {
+/* v19: restore dark dial-arc pixels that the night row key cleared (mx < 52, inside arc box). */
+static void m2_night_arc_restore_row(uint32_t *row, uint32_t x0, uint32_t x1) {
     for (uint32_t x = x0; x < x1; x++) {
         uint32_t px = row[x];
         uint32_t b = px & 0xFFU;
@@ -615,7 +629,24 @@ static void m2_batt_row(uint32_t *row, uint32_t x0, uint32_t x1) {
         uint32_t mx = r;
         if (g > mx) { mx = g; }
         if (b > mx) { mx = b; }
-        if (mx >= M2_BATT_BG_MIN && mx < M2_BATT_BG_MAX) {
+        if (mx < M2_NIGHT_ARC_MAX) {
+            row[x] = px | 0xFF000000U;
+        }
+    }
+}
+/* v19: restore PRND letters after the night row key (same mx>=70 rule as the old PRND box). */
+static void m2_night_prnd_restore_row(uint32_t *row, uint32_t x0, uint32_t x1) {
+    for (uint32_t x = x0; x < x1; x++) {
+        uint32_t px = row[x];
+        uint32_t b = px & 0xFFU;
+        uint32_t g = (px >> 8) & 0xFFU;
+        uint32_t r = (px >> 16) & 0xFFU;
+        uint32_t mx = r;
+        if (g > mx) { mx = g; }
+        if (b > mx) { mx = b; }
+        if (mx >= M2_PRND_TH) {
+            row[x] = px | 0xFF000000U;
+        } else {
             row[x] = px & 0x00FFFFFFU;
         }
     }
@@ -782,6 +813,76 @@ __asm__(
 "    bne   .Lq17_dy_tloop\n"
 "    bx    lr\n"
 
+/* void m2_night_row_asm(row, x0, x1, th) : v19 night-theme key (keep foreground, clear dark page).
+ * Clear alpha only when mx < th AND NOT(mx>=64 && b-r<=14).  mx>=th (text/icons) stays opaque;
+ * neutral grey midtones (mx 64..109, b-r<=14) stay opaque; everything else (bluish page bg) clears.
+ * Signed b-r compare happens in 16-bit lanes. 8 px/iter; tail scalar. */
+".align 2\n"
+".type m2_night_row_asm, %function\n"
+"m2_night_row_asm:\n"
+"    add   r0, r0, r1, lsl #2\n"
+"    sub   r2, r2, r1\n"
+"    cmp   r2, #0\n"
+"    bxle  lr\n"
+"    push  {r4, lr}\n"
+"    vdup.8 d28, r3\n"
+"    mov   r12, #64\n"
+"    vdup.8 d29, r12\n"
+"    mov   r12, #14\n"
+"    vdup.16 q12, r12\n"
+"    lsr   r12, r2, #3\n"
+"    cmp   r12, #0\n"
+"    beq   .Lq19_nt_tail\n"
+".Lq19_nt_loop:\n"
+"    vld4.8 {d0-d3}, [r0]\n"
+"    vmax.u8 d4, d0, d1\n"
+"    vmax.u8 d4, d4, d2\n"
+"    vcgt.u8 d5, d28, d4\n"
+"    vcge.u8 d6, d4, d29\n"
+"    vmovl.u8 q8, d0\n"
+"    vmovl.u8 q9, d2\n"
+"    vsub.s16 q10, q8, q9\n"
+"    vmovl.u8 q11, d6\n"
+"    vcgt.s16 q13, q10, q12\n"
+"    vbic.i16 q11, q11, q13\n"
+"    vmovn.i16 d7, q11\n"
+"    vbic.i8 d5, d5, d7\n"
+"    vbic.i8 d3, d3, d5\n"
+"    vst4.8 {d0-d3}, [r0]!\n"
+"    subs  r12, r12, #1\n"
+"    bne   .Lq19_nt_loop\n"
+".Lq19_nt_tail:\n"
+"    and   r2, r2, #7\n"
+"    cmp   r2, #0\n"
+"    beq   .Lq19_nt_done\n"
+".Lq19_nt_tloop:\n"
+"    ldr   r12, [r0]\n"
+"    and   r1, r12, #0xFF\n"
+"    ubfx  lr, r12, #8, #8\n"
+"    cmp   lr, r1\n"
+"    movhi r1, lr\n"
+"    ubfx  r4, r12, #16, #8\n"
+"    cmp   r4, r1\n"
+"    movhi r1, r4\n"
+"    cmp   r1, r3\n"
+"    bhs   .Lq19_nt_next\n"
+"    cmp   r1, #64\n"
+"    blo   .Lq19_nt_clear\n"
+"    and   lr, r12, #0xFF\n"
+"    sub   lr, lr, r4\n"
+"    cmp   lr, #14\n"
+"    bgt   .Lq19_nt_clear\n"
+"    b     .Lq19_nt_next\n"
+".Lq19_nt_clear:\n"
+"    bic   r12, r12, #0xFF000000\n"
+"    str   r12, [r0]\n"
+".Lq19_nt_next:\n"
+"    add   r0, r0, #4\n"
+"    subs  r2, r2, #1\n"
+"    bne   .Lq19_nt_tloop\n"
+".Lq19_nt_done:\n"
+"    pop   {r4, pc}\n"
+
 /* uint32_t pop_band_has_text_asm(fb, y0, y1, th) : v10 predicate, 8 px/iter, stops at 100 hits */
 ".align 2\n"
 ".type pop_band_has_text_asm, %function\n"
@@ -925,35 +1026,26 @@ static void apply_cutout_to_fb(uint32_t *fb) {
         if (pop_band_has_text(fb, M2_POP_Y0C, M2_POP_Y1C, th) != 0U) { pop_bub |= 4U; }
         for (uint32_t y = 0; y < FB_HEIGHT_PIX; y++) {
             uint32_t *row = fb + (uint32_t)y * FB_STRIDE_PIX;
-            m2_opaque_row(row, 0U, M2_WIN_X0);
-            m2_opaque_row(row, M2_WIN_X1, FB_STRIDE_PIX);
             if (y < M2_ADAS_Y0) {
-                /* rows above the ADAS zone: only the PRND box (y50..93) uses the lower threshold */
+                /* v19 night: foreground key; PRND keeps letters down to mx>=70, power-dial box
+                 * restores the dark chevron arc that would otherwise be keyed out. */
+                m2_night_row(row, M2_WIN_X0, M2_WIN_X1, th);
                 if (y >= M2_PRND_Y0 && y < M2_PRND_Y1) {
-                    m2_thresh_row(row, M2_WIN_X0, M2_PRND_X0, th);
-                    for (uint32_t x = M2_PRND_X0; x < M2_PRND_X1; x++) {
-                        uint32_t px = row[x];
-                        uint32_t b = px & 0xFFU;
-                        uint32_t g = (px >> 8) & 0xFFU;
-                        uint32_t r = (px >> 16) & 0xFFU;
-                        if (r < M2_PRND_TH && g < M2_PRND_TH && b < M2_PRND_TH) {
-                            row[x] = px & 0x00FFFFFFU;
-                        }
-                    }
-                    m2_thresh_row(row, M2_PRND_X1, M2_WIN_X1, th);
-                } else {
-                    m2_thresh_row(row, M2_WIN_X0, M2_WIN_X1, th);
+                    m2_night_prnd_restore_row(row, M2_PRND_X0, M2_PRND_X1);
+                }
+                if (y >= M2_NIGHT_ARC_Y0 && y < M2_NIGHT_ARC_Y1) {
+                    m2_night_arc_restore_row(row, M2_NIGHT_ARC_X0, M2_NIGHT_ARC_X1);
                 }
                 continue;
             }
-            /* y >= M2_ADAS_Y0 (114..479): ADAS zone wipe, popup bubble, generic keying */
+            /* y >= M2_ADAS_Y0 (114..479): night key on left/right, ADAS zone wipe, popup bubble. */
+            m2_night_row(row, M2_WIN_X0, M2_ADAS_X0, th);
+            if (y >= M2_NIGHT_ARC_Y0 && y < M2_NIGHT_ARC_Y1) {
+                m2_night_arc_restore_row(row, M2_NIGHT_ARC_X0, M2_NIGHT_ARC_X1);
+            }
             if (y >= M2_BATT_Y0 && y < M2_BATT_Y1) {
-                /* v18: bottom-left battery gauge box: special rule instead of th=110 luma-key */
-                m2_thresh_row(row, M2_WIN_X0, M2_BATT_X0, th);
-                m2_batt_row(row, M2_BATT_X0, M2_BATT_X1);
-                m2_thresh_row(row, M2_BATT_X1, M2_ADAS_X0, th);
-            } else {
-                m2_thresh_row(row, M2_WIN_X0, M2_ADAS_X0, th);
+                /* v19: keep the entire battery plate opaque (no right-edge/corner clipping). */
+                m2_opaque_row(row, M2_BATT_X0, M2_BATT_X1);
             }
             uint32_t pop_y0 = 0U;
             uint32_t pop_y1 = 0U;
@@ -1019,7 +1111,7 @@ static void apply_cutout_to_fb(uint32_t *fb) {
                     }
                 }
             }
-            m2_thresh_row(row, M2_ADAS_X1, M2_WIN_X1, th);
+            m2_night_row(row, M2_ADAS_X1, M2_WIN_X1, th);
         }
         FN_DCACHE_CLEAN((uint32_t)fb, (uint32_t)fb + FB_BYTES);
     }

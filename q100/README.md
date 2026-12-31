@@ -152,7 +152,10 @@ python probe_instrument.py --update-bin update.bin
 | `q100/host/q100_host` | `/data/local/tmp/net_test/xg10/q100_host` |
 | 自行准备的 frida CLI | `/data/local/tmp/frida-lingfans`（脚本内可改 `FRIDA=`） |
 | `q100/sr_boot/dsh_sr_boot.sh` | `/system/etc/dsh_sr_boot.sh`（`chmod 755`） |
+| `q100/sr_boot/VehicleGate.java` 编译产物 | `/data/local/tmp/vehicle_gate.dex` |
 | `q100/sr_boot/dsh_sr_boot.rc` | `/system/etc/init/dsh_sr_boot.rc` |
+
+`VehicleGate.java` 用 Android SDK 的 `javac` + `d8` 编译（`-source 8 -target 8 -bootclasspath <android.jar>`，`d8 --min-api 28 --lib <android.jar>`），把生成的 `classes.dex` 推到车机 `/data/local/tmp/vehicle_gate.dex`；看门狗 v21 每轮用 `app_process -Djava.class.path=/data/local/tmp/vehicle_gate.dex /system/bin VehicleGate` 读取车辆电源/充电状态。
 
 之后 `setprop ctl.start dsh_sr_boot`（rc 会在系统 `late_start` 自动拉起；改脚本后要 `setprop ctl.stop dsh_sr_boot; setprop ctl.start dsh_sr_boot` 重新加载，因为 sh 会缓存函数）。
 
@@ -162,7 +165,7 @@ python probe_instrument.py --update-bin update.bin
 
 ## 版本对应
 
-- 仪表补丁：v18（全屏 SR 背景 + 原厂 UI luma-key + 夜间电池电量框修复）
+- 仪表补丁：v19（全屏 SR 背景 + 白天/黑夜分主题抠图；黑夜恢复功率弧线、灰阶胎压图形与完整电池底板）
 - `q100_host`：v20（srvd 停帧 `[STALL]` 日志）
-- `dsh_sr_boot.sh`：v20（冷启动闸门 + 休眠唤醒闸门 + 帧停滞自愈提速 + 现场抓取）
+- `dsh_sr_boot.sh`：v21（冷启动闸门 + 休眠唤醒闸门 + 下电/充电停止投屏闸门 + 帧停滞自愈提速 + 现场抓取）
 - 云海 v1.09 移植（**未实车测试**）：见 [yunhai/README.md](../yunhai/README.md)

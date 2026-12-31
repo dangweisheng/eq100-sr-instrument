@@ -50,6 +50,23 @@
 #     autoivi 就绪 -> start_pipeline 重建整条管线 (不用休眠前的旧虚拟屏/半截状态硬撑).
 #     长耗时操作(wait_autoivi_ready / apply_autoivi_hooks / relayout / stall diag)结束会刷新
 #     TICK_FILE, 避免被误判为休眠唤醒.
+#
+# 2026-12-31 v21 (vehicle off / charging gate):
+#   - 用户反馈车辆下电充电时投屏程序还在一直尝试连接 SR 画面; 要求下电、充电停止投屏.
+#   - 新增 VehicleGate (app_process 直连 dsv_car_power + car_service CarProperty):
+#       key=KEY_POWER_STATE(0/1=下电/ACC), ready=VEHICLE_STATE_READY(1=整车就绪; 下电=0),
+#       charge_port=EV_CHARGE_PORT_CONNECTED, charge_open=EV_CHARGE_PORT_OPEN,
+#       charge_rate=EV_BATTERY_INSTANTANEOUS_CHARGE_RATE.
+#     判定 stopped: ready=0 或 key=0/1 或 charge_port/charge_open=true 或 charge_rate>0.
+#     (状态查询失败/未知时绝不停正在运行的管线, 只在启动前保守等待.)
+#   - 下电/充电时: stop_pipeline 停掉 q100_host/autoivi/SrVd, 清 park/relayout 标志,
+#     写 SUSPEND_FLAG, 主循环进入低频轮询(每 2 轮~6 s 查一次, 连续 2 次 running 才恢复),
+#     期间不启动任何 SR 组件, 也不调用 wait_autoivi_ready 空等.
+#   - 冷启动: boot_completed+20s 先查车辆状态; 非 running 时跳过冷启动等 autoivi/110 s
+#     总等待, 直接进入 suspended.
+#   - 休眠唤醒: 先查车辆状态; 充电/下电唤醒只停止并保持 suspended, 不重建管线;
+#     running 唤醒才走原 wake gate 重建.
+#   - 恢复: 连续两次 running -> 等 autoivi 就绪 -> start_pipeline 重建整条链路.
 export PATH=/sbin:/system/sbin:/system/bin:/system/xbin
 LOG=/data/local/dsh/sr_boot.log
 mkdir -p /data/local/dsh
@@ -77,6 +94,11 @@ COLD_BOOT_AUTIVI_TMO=240   # 冷启动等 autoivi 启动成功的最长时间(�
 # v20 sleep/wake gate
 TICK_FILE=/data/local/dsh/sr_boot_tick
 SLEEP_GAP_THRESH=25        # 主循环间隔超过这个秒数 = 系统休眠唤醒(正常一轮 3-10 s)
+
+# v21 vehicle off/charging gate
+VEHICLE_GATE_DEX=/data/local/tmp/vehicle_gate.dex
+SUSPEND_FLAG=/data/local/dsh/sr_suspended
+SUSPEND_POLL_LOOPS=2       # suspended 时每 2 个主循环(~6 s)查一次车辆状态
 
 has_srvd()    { ps -ef | grep -q '[S]rVd --w 1024'; }
 has_host()    { ps -ef | grep -q '[q]100_host --srfull'; }
@@ -295,6 +317,90 @@ attach_mms_guard() {
   sleep 1
 }
 
+# v21: read vehicle power/charging state by running the prebuilt binder helper (VehicleGate.dex).
+# Sets globals: VEH_STATE=running|stopped|unknown and VEH_DESC="dsv=.. key=.. ready=.. port=.. open=.. rate=..".
+#   stopped: VEHICLE_STATE_READY=0 (vehicle not ready; off/charging) OR KEY_POWER_STATE=0/1 (OFF/ACC)
+#            OR EV_CHARGE_PORT_CONNECTED/OPEN=true OR EV_CHARGE_RATE>0.
+#   unknown: helper missing/failed or none of the known fields parsed -> never stop a running pipeline.
+check_vehicle_state() {
+  _out=$(cd /data/local/tmp 2>/dev/null && timeout 8 app_process -Djava.class.path=$VEHICLE_GATE_DEX /system/bin VehicleGate 2>/dev/null)
+  _key=na; _ready=na; _port=na; _open=na; _rate=na; _dsv=na
+  for _line in $_out; do
+    case "$_line" in
+      dsv_power=*) _dsv=${_line#dsv_power=} ;;
+      key=*) _key=${_line#key=} ;;
+      ready=*) _ready=${_line#ready=} ;;
+      charge_port=*) _port=${_line#charge_port=} ;;
+      charge_open=*) _open=${_line#charge_open=} ;;
+      charge_rate=*) _rate=${_line#charge_rate=} ;;
+    esac
+  done
+  VEH_DESC="dsv=$_dsv key=$_key ready=$_ready port=$_port open=$_open rate=$_rate"
+  _stop=0
+  case "$_ready" in 0) _stop=1 ;; esac
+  case "$_key" in 0|1) _stop=1 ;; esac
+  case "$_port" in true) _stop=1 ;; esac
+  case "$_open" in true) _stop=1 ;; esac
+  case "$_rate" in
+    0|0.0|0.00|0.000|""|-*|na|err*|unknown|null|bytes*) : ;;
+    *[1-9]*) _stop=1 ;;
+  esac
+  if [ "$_stop" = "1" ]; then
+    VEH_STATE=stopped
+    return
+  fi
+  _valid=0
+  case "$_ready" in 0|1) _valid=1 ;; esac
+  case "$_key" in 0|1|2|3|4) _valid=1 ;; esac
+  case "$_port" in true|false) _valid=1 ;; esac
+  if [ "$_valid" = "1" ]; then
+    VEH_STATE=running
+  else
+    VEH_STATE=unknown
+  fi
+}
+
+# v21: stop the whole SR pipeline and keep it stopped while vehicle is off/charging.
+suspend_pipeline() {
+  log "vehicle gate: $1 ($VEH_DESC) -> SUSPEND SR pipeline (stop q100_host/autoivi/SrVd; no reconnect)"
+  touch "$SUSPEND_FLAG"
+  stop_pipeline
+  kill $(pgrep -f '[a]utoivi_guard.compiled.js') 2>/dev/null
+  kill $(pgrep -f '[r]esize.compiled.js') 2>/dev/null
+  kill $(pgrep -f '[s]etres.compiled.js') 2>/dev/null
+  rm -f $PARK_REQ $PARK_EXIT $PARK_MODE $RELAYOUT
+  LAST_PID=""
+  STALE_CNT=0
+  PARK_ABSENT=0
+  SUSPEND_LOOP=0
+  SUSPEND_OK=0
+  date +%s > "$TICK_FILE"
+}
+
+# v21: vehicle back to running (2 consecutive running polls) -> wait autoivi and rebuild pipeline.
+resume_pipeline() {
+  log "vehicle gate: vehicle running again ($VEH_DESC) -> resume SR pipeline"
+  rm -f "$SUSPEND_FLAG" $PARK_REQ $PARK_EXIT $PARK_MODE $RELAYOUT
+  SUSPENDED=0
+  SUSPEND_LOOP=0
+  SUSPEND_OK=0
+  LAST_PID=""
+  STALE_CNT=0
+  PARK_ABSENT=0
+  if ! autoivi_ready; then
+    log "vehicle resume: waiting for com.dji.autoivi (pid=$(pidof com.dji.autoivi))"
+    if wait_autoivi_ready 120; then
+      log "vehicle resume: autoivi ready pid=$(pidof com.dji.autoivi)"
+    else
+      log "vehicle resume: WARN autoivi not ready after 120s -> start pipeline anyway"
+    fi
+  fi
+  date +%s > "$TICK_FILE"
+  start_pipeline
+  LAST_PID=""
+  date +%s > "$TICK_FILE"
+}
+
 while [ "$(getprop sys.boot_completed)" != "1" ]; do sleep 2; done
 BOOT_TS=$(date +%s)
 COLD_BOOT=0
@@ -306,29 +412,50 @@ if [ -n "$BID" ] && [ "$BID" != "$LAST_BID" ]; then
 fi
 log "boot_completed (cold_boot=$COLD_BOOT); wait 20s"
 sleep 20
-if [ "$COLD_BOOT" = "1" ]; then
-  # v19: 冷启动闸门 -- 必须等辅助行车软件 com.dji.autoivi 启动成功, 再多等 30 s, 才启动投屏链路
-  if wait_autoivi_ready $COLD_BOOT_AUTIVI_TMO; then
-    log "cold boot: autoivi ready pid=$(pidof com.dji.autoivi) at boot+$(( $(date +%s) - BOOT_TS ))s"
-  else
-    log "cold boot: WARN autoivi not ready after ${COLD_BOOT_AUTIVI_TMO}s -> continue anyway"
+# v21: vehicle off/charging must not start (or keep probing) the SR pipeline.
+check_vehicle_state
+_n=0
+while [ "$VEH_STATE" = "unknown" ] && [ $_n -lt 10 ]; do
+  sleep 3
+  check_vehicle_state
+  _n=$((_n+1))
+done
+SUSPENDED=0
+if [ "$VEH_STATE" = "running" ]; then
+  if [ "$COLD_BOOT" = "1" ]; then
+    # v19: 冷启动闸门 -- 必须等辅助行车软件 com.dji.autoivi 启动成功, 再多等 30 s, 才启动投屏链路
+    if wait_autoivi_ready $COLD_BOOT_AUTIVI_TMO; then
+      log "cold boot: autoivi ready pid=$(pidof com.dji.autoivi) at boot+$(( $(date +%s) - BOOT_TS ))s"
+    else
+      log "cold boot: WARN autoivi not ready after ${COLD_BOOT_AUTIVI_TMO}s -> continue anyway"
+    fi
+    log "cold boot: extra settle ${COLD_BOOT_EXTRA}s before SR pipeline"
+    sleep $COLD_BOOT_EXTRA
+    EL=$(( $(date +%s) - BOOT_TS ))
+    if [ $EL -lt $COLD_BOOT_TOTAL ]; then
+      GAP=$((COLD_BOOT_TOTAL - EL))
+      log "cold boot: compensate v18 pipeline speed-up, wait ${GAP}s more (target boot+${COLD_BOOT_TOTAL}s)"
+      sleep $GAP
+    fi
+    log "cold boot: gate done at boot+$(( $(date +%s) - BOOT_TS ))s -> start SR pipeline"
   fi
-  log "cold boot: extra settle ${COLD_BOOT_EXTRA}s before SR pipeline"
-  sleep $COLD_BOOT_EXTRA
-  EL=$(( $(date +%s) - BOOT_TS ))
-  if [ $EL -lt $COLD_BOOT_TOTAL ]; then
-    GAP=$((COLD_BOOT_TOTAL - EL))
-    log "cold boot: compensate v18 pipeline speed-up, wait ${GAP}s more (target boot+${COLD_BOOT_TOTAL}s)"
-    sleep $GAP
-  fi
-  log "cold boot: gate done at boot+$(( $(date +%s) - BOOT_TS ))s -> start SR pipeline"
+else
+  log "boot gate: vehicle not running ($VEH_STATE $VEH_DESC) -> skip cold-boot wait & SR pipeline, enter suspended"
+  SUSPENDED=1
+  touch "$SUSPEND_FLAG"
 fi
 rm -f $PARK_REQ $PARK_EXIT $PARK_MODE $RELAYOUT
+if [ "$SUSPENDED" = "0" ]; then
+  rm -f "$SUSPEND_FLAG"
+fi
 
 LAST_PID=""
 PARK_ABSENT=0
 PARK_SINCE=0
 STALE_CNT=0
+SUSPEND_LOOP=0
+SUSPEND_OK=0
+UNKNOWN_LOG_TS=0
 # v20: init tick right before main loop (avoid a false wake-gate on startup)
 date +%s > "$TICK_FILE"
 while true; do
@@ -339,7 +466,20 @@ while true; do
     LOOP_GAP=$((NOW_TS - PREV_TS))
     if [ "$LOOP_GAP" -gt "$SLEEP_GAP_THRESH" ]; then
       echo "$NOW_TS" > "$TICK_FILE"
-      wake_from_sleep_gate "$LOOP_GAP"
+      check_vehicle_state
+      if [ "$VEH_STATE" = "running" ]; then
+        SUSPENDED=0
+        SUSPEND_OK=0
+        rm -f "$SUSPEND_FLAG"
+        wake_from_sleep_gate "$LOOP_GAP"
+      else
+        SUSPENDED=1
+        if [ "$VEH_STATE" = "stopped" ]; then
+          suspend_pipeline "wake from sleep: vehicle off/charging"
+        else
+          suspend_pipeline "wake from sleep: vehicle state unknown"
+        fi
+      fi
       sleep 2
       continue
     fi
@@ -349,6 +489,45 @@ while true; do
   # ---- keep MultiManagerService guard alive ----
   if ! mms_guard_alive; then
     attach_mms_guard
+  fi
+
+  # ---- v21: vehicle off/charging gate ----
+  if [ "$SUSPENDED" = "1" ]; then
+    SUSPEND_LOOP=$((SUSPEND_LOOP+1))
+    if [ "$SUSPEND_LOOP" -lt "$SUSPEND_POLL_LOOPS" ]; then
+      sleep 3
+      continue
+    fi
+    SUSPEND_LOOP=0
+    check_vehicle_state
+    if [ "$VEH_STATE" = "running" ]; then
+      SUSPEND_OK=$((SUSPEND_OK+1))
+      if [ "$SUSPEND_OK" -ge 2 ]; then
+        resume_pipeline
+        sleep 2
+        continue
+      fi
+    else
+      SUSPEND_OK=0
+    fi
+    date +%s > "$TICK_FILE"
+    sleep 3
+    continue
+  fi
+
+  # active mode: keep pipeline only while vehicle is running/not charging; stop immediately otherwise
+  check_vehicle_state
+  if [ "$VEH_STATE" = "stopped" ]; then
+    SUSPENDED=1
+    suspend_pipeline "vehicle off/charging"
+    sleep 2
+    continue
+  fi
+  if [ "$VEH_STATE" = "unknown" ]; then
+    if [ $((NOW_TS - UNKNOWN_LOG_TS)) -gt 60 ]; then
+      log "vehicle state unknown ($VEH_DESC) -> keep current pipeline state"
+      UNKNOWN_LOG_TS=$NOW_TS
+    fi
   fi
 
   # ---- park handover request from guard ----
@@ -409,6 +588,13 @@ while true; do
       else
         log "WARN: autoivi not ready after 120s -> start pipeline anyway"
       fi
+    fi
+    check_vehicle_state
+    if [ "$VEH_STATE" = "stopped" ]; then
+      SUSPENDED=1
+      suspend_pipeline "vehicle off/charging before pipeline start"
+      sleep 2
+      continue
     fi
     date +%s > "$TICK_FILE"
     start_pipeline
