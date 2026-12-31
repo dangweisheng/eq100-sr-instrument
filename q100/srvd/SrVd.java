@@ -31,7 +31,11 @@ import java.nio.ByteOrder;
 public class SrVd {
     static int W = 640, H = 1080, DPI = 160, PORT = 9998;
     static int FPS_LIMIT = 12;
-    static volatile byte[] latest;
+    static final int BUF_N = 4;            // v21: reusable frame buffers, no 2.4MB/frame heap churn
+    static volatile byte[][] bufs;
+    static volatile int[] refs;
+    static volatile int latestIdx = -1;
+    static volatile long dropped = 0;
     static volatile ImageReader sReader;   // keep strong ref: otherwise GC finalizes it -> BufferQueue abandoned
     static volatile Surface sSurface;
     static volatile int seq = 0;
@@ -98,6 +102,8 @@ public class SrVd {
         HandlerThread ht = new HandlerThread("srvd");
         ht.start();
         Handler handler = new Handler(ht.getLooper());
+        bufs = new byte[BUF_N][W * H * 4];
+        refs = new int[BUF_N];
 
         final ImageReader reader = ImageReader.newInstance(W, H, PixelFormat.RGBA_8888, 3);
         Surface surface = reader.getSurface();
@@ -139,19 +145,36 @@ public class SrVd {
         log("virtual display created id=" + displayId);
 
         reader.setOnImageAvailableListener(new ImageReader.OnImageAvailableListener() {
-            long lastMs = 0;
+            long lastMs = 0, gapLast = 0, gapSum = 0, gapMax = 0, statT0 = 0, droppedStat = 0;
+            int statFrames = 0, statRaw = 0;
             public void onImageAvailable(ImageReader r) {
                 Image img = null;
                 try { img = r.acquireLatestImage(); } catch (Throwable t) { }
                 if (img == null) return;
+                statRaw++;
+                int outIdx = -1;
                 try {
                     long now = System.currentTimeMillis();
-                    if (now - lastMs < 1000 / Math.max(1, FPS_LIMIT)) return;
+                    // v21: source autoivi is ~30fps. A 25ms gate (--fps 40) rejected occasional
+                    // short-interval frames and turned them into 50-67ms gaps; only reject
+                    // obvious duplicate bursts (<12ms) unless a low --fps cap is requested.
+                    long minGap = (FPS_LIMIT < 30) ? (1000 / Math.max(1, FPS_LIMIT)) : 12;
+                    if (lastMs != 0 && now - lastMs < minGap) return;
+                    long gap = (gapLast == 0) ? 0 : (now - gapLast);
+                    if (gap > 0) { gapSum += gap; if (gap > gapMax) gapMax = gap; }
+                    gapLast = now;
+                    if (lastMs == 0) statT0 = now;
                     lastMs = now;
+                    synchronized (lock) {
+                        for (int i = 0; i < BUF_N; i++) {
+                            if (refs[i] == 0) { outIdx = i; refs[i] = 1; break; }
+                        }
+                        if (outIdx < 0) { dropped++; droppedStat++; return; }
+                    }
+                    byte[] out = bufs[outIdx];
                     Image.Plane p = img.getPlanes()[0];
                     ByteBuffer buf = p.getBuffer();
                     int rs = p.getRowStride(), ps = p.getPixelStride();
-                    byte[] out = new byte[W * H * 4];
                     if (rs == W * 4 && ps == 4) {
                         buf.rewind();
                         buf.get(out, 0, out.length);
@@ -170,10 +193,31 @@ public class SrVd {
                             }
                         }
                     }
-                    synchronized (lock) { latest = out; seq++; lock.notifyAll(); }
+                    synchronized (lock) {
+                        int old = latestIdx;
+                        latestIdx = outIdx;
+                        if (old >= 0) refs[old]--;
+                        seq++;
+                        lock.notifyAll();
+                    }
+                    outIdx = -1;   // ownership transferred to latest
+                    statFrames++;
+                    if (statFrames >= 150) {
+                        double sec = (now - statT0) / 1000.0;
+                        log(String.format(java.util.Locale.US,
+                            "frames=%d fps=%.1f raw=%.1f gap avg=%.1f max=%.0f ms dropped=%d",
+                            statFrames, statFrames / Math.max(0.001, sec),
+                            statRaw / Math.max(0.001, sec),
+                            (double)gapSum / Math.max(1, statFrames - 1), (double)gapMax,
+                            dropped - droppedStat));
+                        statFrames = 0; statT0 = now; gapSum = 0; gapMax = 0; droppedStat = dropped; statRaw = 0;
+                    }
                 } catch (Throwable t) {
                     log("frame err " + t);
-                } finally { img.close(); }
+                } finally {
+                    if (outIdx >= 0) { synchronized (lock) { refs[outIdx] = 0; } }
+                    img.close();
+                }
             }
         }, handler);
 
@@ -198,20 +242,27 @@ public class SrVd {
                     try {
                         s.setTcpNoDelay(true);
                         OutputStream os = s.getOutputStream();
+                        ByteBuffer hdr = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN);
                         int mySeq = -1;
                         while (true) {
-                            byte[] data = null; int sq = 0;
+                            byte[] data = null; int sq = 0; int idx = -1;
                             synchronized (lock) {
                                 while (seq == mySeq) lock.wait(1000);
                                 if (seq == mySeq) continue;
-                                mySeq = seq; sq = seq; data = latest;
+                                mySeq = seq; sq = seq; idx = latestIdx;
+                                if (idx < 0) continue;
+                                refs[idx]++;
+                                data = bufs[idx];
                             }
-                            if (data == null) continue;
-                            ByteBuffer hdr = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN);
-                            hdr.putInt(0x53525631).putInt(W).putInt(H).putInt(sq);
-                            os.write(hdr.array());
-                            os.write(data);
-                            os.flush();
+                            try {
+                                hdr.clear();
+                                hdr.putInt(0x53525631).putInt(W).putInt(H).putInt(sq);
+                                os.write(hdr.array());
+                                os.write(data);
+                                os.flush();
+                            } finally {
+                                synchronized (lock) { if (idx >= 0) refs[idx]--; }
+                            }
                         }
                     } catch (Throwable t) {
                         log("client closed: " + t);

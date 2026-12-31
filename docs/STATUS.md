@@ -29,7 +29,7 @@
 本仓库的云朵 EQ100 方案已经在实车上测试过，包括：
 
 - 仪表侧 v24 SR 补丁（原生 1280×480 全屏 SR 背景、白天/黑夜分主题保留原厂 UI 前景与底板、夜间多页面模板抠图、电池底板轮廓、安全带图标按轮廓清除；v24 已刷入实车，待路试确认）
-- 车机侧 `q100_host` / `SrVd`（原生 1280×480）/ Frida resize、setres、autoivi_guard（左上角 34px 独立悬浮窗时钟、SR 原生红绿灯恢复到右上角 `(1200,98)`、隐藏原厂 SR 仪表图标、清洁摄像头提示居中）/ `dsh_sr_boot.sh` v22 看门狗（含下电/充电停止投屏闸门，v22 修正 READY=0 误挂起）
+- 车机侧 `q100_host` v21（`-O2` / 双缓冲零拷贝 / 自设 `nice -5`）/ `SrVd` v21（复用帧缓冲池、取消每帧 2.4MB 分配、门控只拦 <12ms 突发）/ Frida resize、setres、autoivi_guard（左上角 34px 独立悬浮窗时钟、SR 原生红绿灯恢复到右上角 `(1200,98)`、隐藏原厂 SR 仪表图标、清洁摄像头提示居中）/ `dsh_sr_boot.sh` v22 看门狗（含下电/充电停止投屏闸门，v22 修正 READY=0 误挂起）
 - 辅助行车 SR 投屏到仪表、泊车时的管线交接、休眠唤醒/冷启动闸门等流程（详见 [ARCHITECTURE.md](ARCHITECTURE.md)）
 
 实车效果图：[暗色主题](../screenshots/q100-sr-dark.png) · [亮色主题](../screenshots/q100-sr-light.png)（均为云朵 EQ100 实车；云海没有实车效果图）。

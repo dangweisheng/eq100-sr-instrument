@@ -77,7 +77,7 @@ python make_install_zip.py     # 打包 build/patch_q100_v2.zip + build/frames_p
 ```sh
 cd q100/host
 ./build_host.sh                # 或 pwsh build_host.ps1
-# 等价命令：zig cc --target=aarch64-linux-musl -Os -static -s -I . q100_host.c -o q100_host -lm
+# 等价命令：zig cc --target=aarch64-linux-musl -O2 -static -s -I . q100_host.c -o q100_host -lm
 ```
 
 ### 3) SrVd（车机侧，dex）
@@ -166,7 +166,8 @@ python probe_instrument.py --update-bin update.bin
 ## 版本对应
 
 - 仪表补丁：v24（原生 1280×480 全屏 SR 背景 + 白天/黑夜分主题抠图；夜间按页面分类：功率页白天模板、胎压页原厂车模掩码、电机页 luma-key，电池底板模板轮廓，安全带图标按原厂轮廓+纯红检测清除；v24 已刷入实车，待路试确认）
-- `q100_host`：v20（srvd 停帧 `[STALL]` 日志；看门狗启动参数 `--fps 30 --quality 70`）
+- `q100_host`：v21（`-O2` 编译；双缓冲 ping-pong 零拷贝取消每帧 1.8MB `memcpy`；启动自设 `nice -5`；看门狗启动参数 `--fps 30 --quality 70`）
+- `SrVd`：v21（4 个复用帧缓冲池，取消每帧 `new byte[2.4MB]` 分配与 GC 抖动；帧率门控仅丢弃 <12ms 的重复突发帧，避免 25ms 门控把正常 30fps 源帧误丢后变成 50-67ms 空档；每 5 秒日志输出 raw/frames 帧率与最大间隔）
 - `dsh_sr_boot.sh`：v22（冷启动闸门 + 休眠唤醒闸门 + 下电/充电停止投屏闸门（不单凭 READY=0 判停）+ 原生 1280×480 全屏 SR + 帧停滞自愈提速 + 现场抓取）
 - `autoivi_guard.js`：原生 1280×480 布局修正、隐藏原厂 SR 仪表图标、左上角 34px 独立悬浮窗时钟（`x=26, y=10`，窗口标题 `dsh_clock_overlay`）、清洁摄像头提示居中、SR 原生红绿灯恢复到右上角 `(1200, 98)`
 - 云海 v1.09 移植（**未实车测试**）：见 [yunhai/README.md](../yunhai/README.md)

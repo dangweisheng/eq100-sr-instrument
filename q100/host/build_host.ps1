@@ -3,7 +3,7 @@
 # Requires: zig (https://ziglang.org/download/ or pip install ziglang)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
-zig cc --target=aarch64-linux-musl -Os -static -s -I . q100_host.c -o q100_host -lm
+zig cc --target=aarch64-linux-musl -O2 -static -s -I . q100_host.c -o q100_host -lm
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Get-Item .\q100_host | Select-Object Length, Name
 (Get-FileHash -Algorithm MD5 -LiteralPath .\q100_host).Hash.ToLower()

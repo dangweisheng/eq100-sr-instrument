@@ -33,6 +33,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -221,7 +222,9 @@ static int drain_rx(int fd, int wait_ms, int wait_ack_type, uint8_t *out_err) {
 /* ---------------- screen capture (screencap raw) ---------------- */
 
 static uint8_t *g_raw = NULL; static size_t g_raw_cap = 0;
-static uint8_t g_rgb[OUT_W * OUT_H * 3];
+/* v21: two compose buffers (ping-pong with the encoder thread) - no per-frame 1.8MB memcpy. */
+static uint8_t g_rgb_buf[2][OUT_W * OUT_H * 3];
+static uint8_t *g_rgb = g_rgb_buf[0];
 
 static int capture_screen(int *out_w, int *out_h) {
     FILE *fp = popen("/system/bin/screencap", "r");
@@ -358,15 +361,15 @@ static int encode_jpeg(int quality, uint8_t **out, size_t *out_len) {
 /* ---------------- v15: async JPEG encode worker (pipeline with capture+compose) ----------------
  * Goal: raise throughput from ~25fps (40ms/frame single thread: compose 20ms + encode 18ms) to
  * 30fps (source cadence) without extra latency-sensitive work on the main loop.
- * Flow (1-frame delay): main captures+composes frame k into g_rgb -> copies to g_enc_in ->
- * worker encodes in parallel -> at the next iteration main picks up g_enc_out (jpeg of frame k-1)
- * and sends it. */
+ * Flow (1-frame delay, v21 ping-pong zero-copy): main captures+composes frame k into g_rgb ->
+ * hands that buffer to g_enc_in and swaps g_rgb to the other buffer -> worker encodes in
+ * parallel -> at the next iteration main picks up g_enc_out (jpeg of frame k-1) and sends it. */
 static pthread_mutex_t g_enc_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_enc_cv = PTHREAD_COND_INITIALIZER;
 static pthread_t g_enc_th;
 static int g_enc_req = 0, g_enc_state = 0, g_enc_thread = 0, g_use_enc_thread = 0;
 static int g_enc_q = 50;
-static uint8_t g_enc_in[OUT_W * OUT_H * 3];
+static uint8_t *g_enc_in = NULL;
 static uint8_t *g_enc_out = NULL;
 static size_t g_enc_out_len = 0;
 static uint64_t g_enc_sum_us = 0;
@@ -1033,6 +1036,8 @@ static int save_file(const char *path, const uint8_t *d, size_t n) {
 
 int main(int argc, char **argv) {
     g_run_t0_us = now_us();
+    /* v21: root process; modest boost so encoder/main loop are not preempted by car media apps. */
+    if (geteuid() == 0) { (void)setpriority(PRIO_PROCESS, 0, -5); }
     { FILE *uf = fopen("/proc/uptime", "r"); double up = -1;
       if (uf) { if (fscanf(uf, "%lf", &up) != 1) up = -1; fclose(uf); }
       printf("[BOOT] up0=%.2f v19\n", up); fflush(stdout); }
@@ -1280,9 +1285,10 @@ int main(int argc, char **argv) {
             if (g_enc_state == 2) { jp = g_enc_out; jl = g_enc_out_len; g_enc_out = NULL; g_enc_out_len = 0; jp_owned = 1; }
             g_enc_state = 0;
             pthread_mutex_unlock(&g_enc_mu);
-            /* hand current frame to the encoder thread */
-            memcpy(g_enc_in, g_rgb, sizeof(g_rgb));
+            /* hand current frame to the encoder thread (ping-pong: swap compose buffer) */
             pthread_mutex_lock(&g_enc_mu);
+            g_enc_in = g_rgb;
+            g_rgb = (g_rgb == g_rgb_buf[0]) ? g_rgb_buf[1] : g_rgb_buf[0];
             g_enc_req = 1;
             pthread_cond_signal(&g_enc_cv);
             pthread_mutex_unlock(&g_enc_mu);
