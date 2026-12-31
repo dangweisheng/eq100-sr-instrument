@@ -50,7 +50,7 @@
    ```powershell
    pwsh ./q100/instrument/install_q100_patch.ps1 -Serial <车机IP>:5557 -Go74
    ```
-   0x74 发送后仪表约 45–65 秒处理并自动重启；脚本等 120 秒后自动发 0x70 做存活检查，最后打印 `DONE`。
+   0x74 发送后仪表约 45–65 秒处理并自动重启；脚本会在 0x74 前暂停止投屏（停看门狗、`q100_host`、`SrVd`）避免升级界面残留 SR，完成后自动拉起看门狗，等 120 秒后自动发 0x70 做存活检查，最后打印 `DONE`。
 5. **部署车机侧**：按下面「构建」2)–4) 和「部署（车机 adb root）」两节编译并推送 `q100_host`、`srvd.dex`、frida 脚本、看门狗脚本。
 6. **验证**：仪表重启后先确认原厂界面正常；点「辅助行车」SR 应投到仪表全屏，点「辅助泊车」应回到车机显示。真冷启动第一次投屏要等约 2 分钟（看门狗 v19 冷启动闸门）；熄火后车机通常只是休眠（`boot_id` 不变），v20 的 wake gate 会在休眠唤醒后清掉旧管线并重建。
 
@@ -68,7 +68,7 @@ python build_q100_patch.py     # 编译 src/vid10010_q100.c → build/update_q10
 python make_install_zip.py     # 打包 build/patch_q100_v2.zip + build/frames_patch/
 ```
 
-脚本会校验原厂固件的 MD5 / CRC / 两个 hook 原始指令 / 0xFF cave 区，全部通过才会输出。
+脚本会校验原厂固件的 MD5 / CRC / 两个 hook 原始指令 / 0xFF cave 区，全部通过才会输出。夜间抠图使用的静态模板由 `q100/instrument/templates/gen_templates.py` 生成 `q100/instrument/src/q100_templates.inc`（已随仓库提交，普通构建无需重新生成）。
 
 ### 2) q100_host（车机侧，aarch64）
 
@@ -155,7 +155,7 @@ python probe_instrument.py --update-bin update.bin
 | `q100/sr_boot/VehicleGate.java` 编译产物 | `/data/local/tmp/vehicle_gate.dex` |
 | `q100/sr_boot/dsh_sr_boot.rc` | `/system/etc/init/dsh_sr_boot.rc` |
 
-`VehicleGate.java` 用 Android SDK 的 `javac` + `d8` 编译（`-source 8 -target 8 -bootclasspath <android.jar>`，`d8 --min-api 28 --lib <android.jar>`），把生成的 `classes.dex` 推到车机 `/data/local/tmp/vehicle_gate.dex`；看门狗 v21 每轮用 `app_process -Djava.class.path=/data/local/tmp/vehicle_gate.dex /system/bin VehicleGate` 读取车辆电源/充电状态。
+`VehicleGate.java` 用 Android SDK 的 `javac` + `d8` 编译（`-source 8 -target 8 -bootclasspath <android.jar>`，`d8 --min-api 28 --lib <android.jar>`），把生成的 `classes.dex` 推到车机 `/data/local/tmp/vehicle_gate.dex`；看门狗 v22 每轮用 `app_process -Djava.class.path=/data/local/tmp/vehicle_gate.dex /system/bin VehicleGate` 读取车辆电源/充电状态。
 
 之后 `setprop ctl.start dsh_sr_boot`（rc 会在系统 `late_start` 自动拉起；改脚本后要 `setprop ctl.stop dsh_sr_boot; setprop ctl.start dsh_sr_boot` 重新加载，因为 sh 会缓存函数）。
 
@@ -165,7 +165,8 @@ python probe_instrument.py --update-bin update.bin
 
 ## 版本对应
 
-- 仪表补丁：v19（全屏 SR 背景 + 白天/黑夜分主题抠图；黑夜恢复功率弧线、灰阶胎压图形与完整电池底板）
-- `q100_host`：v20（srvd 停帧 `[STALL]` 日志）
-- `dsh_sr_boot.sh`：v21（冷启动闸门 + 休眠唤醒闸门 + 下电/充电停止投屏闸门 + 帧停滞自愈提速 + 现场抓取）
+- 仪表补丁：v23（原生 1280×480 全屏 SR 背景 + 白天/黑夜分主题抠图；夜间按页面分类：功率页白天模板、胎压页原厂车模掩码、电机页 luma-key，电池底板模板轮廓，清除安全带提示图标区）
+- `q100_host`：v20（srvd 停帧 `[STALL]` 日志；看门狗启动参数 `--fps 30 --quality 70`）
+- `dsh_sr_boot.sh`：v22（冷启动闸门 + 休眠唤醒闸门 + 下电/充电停止投屏闸门（不单凭 READY=0 判停）+ 原生 1280×480 全屏 SR + 帧停滞自愈提速 + 现场抓取）
+- `autoivi_guard.js`：原生 1280×480 布局修正、隐藏原厂 SR 仪表图标、左上角 34px 独立悬浮窗时钟（`x=26, y=10`，窗口标题 `dsh_clock_overlay`）、清洁摄像头提示居中、SR 原生红绿灯恢复到右上角 `(1200, 98)`
 - 云海 v1.09 移植（**未实车测试**）：见 [yunhai/README.md](../yunhai/README.md)

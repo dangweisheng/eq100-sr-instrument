@@ -111,7 +111,16 @@ if (-not $Go74) {
     exit 0
 }
 
-# ---- 6. 0x74/1 install -----------------------------------------------------
+# ---- 6. stop SR casting before install -------------------------------------
+# 2026-12-31: installing while SR was being pushed onto layer1 made the upgrade
+# screen show SR overlay artifacts. Stop watchdog + host before sending 0x74.
+Write-Host "[pre-0x74] stopping SR casting (watchdog service + q100_host/SrVd) ..."
+Invoke-Adb "stop dsh_sr_boot; sleep 1; kill `$(pidof q100_host) 2>/dev/null; kill `$(pidof SrVd) 2>/dev/null; sleep 2; echo cast_stopped" | Out-Null
+Start-Sleep -Seconds 2
+$castCheck = Invoke-Adb "ps -ef | grep -E 'q100_host' | grep -v grep | wc -l"
+Write-Host "[pre-0x74] SR stopped (q100_host procs remaining: $($castCheck.Out.Trim()))"
+
+# ---- 7. 0x74/1 install -----------------------------------------------------
 Write-Host "[0x74] sending 0x74/1 ... (instrument handler runs ~45-65 s, then watchdog reset & reboot)"
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
 $cmd = "cd $remote && timeout 900 sh -c '(cat f74_1.bin; sleep 5) | toybox nc 192.168.2.100 10003 > $remoteAck/f74_1.bin.ack'; wc -c < $remoteAck/f74_1.bin.ack"
@@ -127,4 +136,11 @@ if (Get-DeviceAck "q100_after_74.bin" "$logdir\p70_after.bin" "/data/local/tmp/n
     $b = [IO.File]::ReadAllBytes("$logdir\p70_after.bin")
     Write-Host ("[0x70 after 0x74] first 32 bytes: " + ([BitConverter]::ToString($b[0..31])))
 }
+
+# ---- 8. resume SR casting --------------------------------------------------
+Write-Host "[post-0x74] restarting SR watchdog service ..."
+Invoke-Adb "start dsh_sr_boot" | Out-Null
+Start-Sleep -Seconds 3
+$wdCheck = Invoke-Adb "ps -ef | grep dsh_sr_boot | grep -v grep | wc -l"
+Write-Host "[post-0x74] dsh_sr_boot running procs: $($wdCheck.Out.Trim()) (pipeline will come back on its own)"
 Write-Host "DONE"

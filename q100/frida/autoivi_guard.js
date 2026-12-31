@@ -100,6 +100,25 @@ Java.perform(function () {
             return;
         };
         console.log(TAG + 'hooked AutoActivity.f');
+        // Re-attach the top-left clock when AutoActivity is (re)created/resumed after guard attach.
+        try {
+            const or = AA.onResume.overload();
+            or.implementation = function () {
+                const r = or.call(this);
+                requestGeoFix();
+                return r;
+            };
+            console.log(TAG + 'hooked AutoActivity.onResume');
+        } catch (e) { console.log(TAG + 'hook AutoActivity.onResume failed: ' + e); }
+        try {
+            const oc = AA.onCreate.overload('android.os.Bundle');
+            oc.implementation = function (b) {
+                const r = oc.call(this, b);
+                requestGeoFix();
+                return r;
+            };
+            console.log(TAG + 'hooked AutoActivity.onCreate');
+        } catch (e) { console.log(TAG + 'hook AutoActivity.onCreate failed: ' + e); }
     } catch (e) { console.log(TAG + 'hook AutoActivity.f failed: ' + e); }
 
     // 3) 泊车状态机入口 manager.d.c(LayoutType)
@@ -145,6 +164,16 @@ Java.perform(function () {
     const SR_ICON_IDS = [0x7f09023e, 0x7f090240, 0x7f09023c, 0x7f09023f, 0x7f090239, 0x7f09023d];
     const SR_ICON_SET = {};
     for (let i = 0; i < SR_ICON_IDS.length; i++) SR_ICON_SET[SR_ICON_IDS[i]] = true;
+    // 2026-12-31: SR-native traffic light widget (auto_iv_traffic_light +
+    // auto_iv_traffic_light_direction + auto_tv_traffic_light_timer) is a sibling of
+    // auto_3d_layout inside root_view. Fullscreen adaptation only moves auto_3d_layout to
+    // (0,0) 1280x480, so these three keep root_view's old layout slot and land off-screen at
+    // x=1302,y=-102 (root_view is at 102,-401). Restore the original SR top-right slot:
+    // screen x=1200..1260, y=98..208 (60x110, right margin 20, top 98). Move all three by
+    // the same delta so direction-arrow and centered countdown relationships stay intact.
+    const ID_TRAFFIC = 0x7f09009a;
+    const TRAFFIC_IDS = [0x7f09009a, 0x7f09009b, 0x7f090110];
+    const TRAFFIC_X = 1200, TRAFFIC_Y = 98;
 
     try {
         const ViewCls = Java.use('android.view.View');
@@ -162,12 +191,37 @@ Java.perform(function () {
         console.log(TAG + 'hooked View.setVisibility (SR dashboard icons keep hidden)');
     } catch (e) { console.log(TAG + 'hook View.setVisibility failed: ' + e); }
 
+    function placeTrafficLight(act) {
+        try {
+            if (fileExists(PARK_MODE)) return;
+            const ViewV = Java.use('android.view.View');
+            var rawLight = act.findViewById(ID_TRAFFIC);
+            if (rawLight === null) return;
+            var light = Java.cast(rawLight, ViewV);
+            if (light.getWidth() <= 0 || light.getHeight() <= 0) return;
+            var loc = light.getLocationOnScreen();
+            var dx = TRAFFIC_X - loc[0];
+            var dy = TRAFFIC_Y - loc[1];
+            if (dx === 0 && dy === 0) return;
+            for (let i = 0; i < TRAFFIC_IDS.length; i++) {
+                var rawT = act.findViewById(TRAFFIC_IDS[i]);
+                if (rawT === null) continue;
+                var tv = Java.cast(rawT, ViewV);
+                tv.setTranslationX(tv.getTranslationX() + dx);
+                tv.setTranslationY(tv.getTranslationY() + dy);
+            }
+            var l2 = light.getLocationOnScreen();
+            console.log(TAG + 'traffic: moved to loc=' + l2[0] + ',' + l2[1] +
+                ' size=' + light.getWidth() + 'x' + light.getHeight() +
+                ' dx=' + dx + ' dy=' + dy);
+        } catch (e) { console.log(TAG + 'traffic move err: ' + e); }
+    }
+
     function geoAndIcons(act) {
         try {
             // 注意: act.findViewById() 返回的 wrapper 只带 Object 方法 (getLayoutParams 为
             // undefined) -> 必须先 Java.cast 到 android.view.View
             var ViewV = Java.use('android.view.View');
-            // 2026-12-28 20:05: fl_auto_layout (0x7f0901c1) 正常态 loc=102,-401 (size 1280x882)。
             // 辅助行车激活时 OEM 会把 fl 挪回 (0,0), 同时 auto_3d_layout 的 top=201 -> 画面只占
             // 下半屏, 6 个 SR 图标(相对 fl 定位)也跟着露到左上角。先拉回 fl, 再拉回 auto_3d。
             var rawFl = act.findViewById(ID_FL);
@@ -190,12 +244,12 @@ Java.perform(function () {
                 const lp = v.getLayoutParams();
                 if (lp !== null) {
                     const w = lp.width.value, h = lp.height.value;
-                    if (w !== 1024 || h !== 384) {
-                        lp.width.value = 1024;
-                        lp.height.value = 384;
+                    if (w !== 1280 || h !== 480) {
+                        lp.width.value = 1280;
+                        lp.height.value = 480;
                         v.setLayoutParams(lp);
                         changed = true;
-                        console.log(TAG + 'geo: LP ' + w + 'x' + h + ' -> 1024x384');
+                        console.log(TAG + 'geo: LP ' + w + 'x' + h + ' -> 1280x480');
                     }
                 }
                 const loc = v.getLocationOnScreen();
@@ -213,6 +267,12 @@ Java.perform(function () {
                     console.log(TAG + 'geo: fixed loc=' + l2[0] + ',' + l2[1] +
                         ' size=' + v.getWidth() + 'x' + v.getHeight());
                 }
+                // 2026-12-31: adding the clock TextView into ContentFrameLayout triggers a top-level
+                // relayout; the Unity SurfaceView layer can then sit at the pre-translation layout
+                // origin (102,-200), leaving the left ~102px strip without SR. Re-requesting layout
+                // on the 3D container after attachments/layout changes makes SurfaceView.updateSurface
+                // move the surface layer back to (0,0) 1280x480 (verified via SurfaceFlinger pos).
+                try { v.requestLayout(); } catch (e5) {}
             }
             for (let i = 0; i < SR_ICON_IDS.length; i++) {
                 try {
@@ -224,6 +284,8 @@ Java.perform(function () {
                     }
                 } catch (e3) {}
             }
+            try { placeTrafficLight(act); } catch (eT) { console.log(TAG + 'traffic err: ' + eT); }
+            try { ensureClock(act); } catch (e4) { console.log(TAG + 'ensureClock err: ' + e4); }
         } catch (e) { console.log(TAG + 'geo/icon err: ' + e + ' | ' + (e.stack || '')); }
     }
 
@@ -280,4 +342,218 @@ Java.perform(function () {
         } catch (e) { console.log(TAG + 'requestGeoFix err: ' + e); }
     }
     console.log(TAG + 'v4: event-driven geo fix (no 400ms poller) ready');
+
+    // 2026-12-31: clean-camera warning card (CameraNeedCleanLayout, 298x318dp) is added into
+    // auto_fl_camera_need_clean (id 0x7f09008b) at layout_marginTop=270dp in the 1280x882
+    // auto layout. Because fl_auto_layout is shifted up 401px for the 1280x480 SR window,
+    // the card's top 131px were clipped off-screen ("请清洁摄像头" panel truncated).
+    // Translate the container +212px so the card becomes centered in the visible 480px
+    // area (local y 482..800 -> screen y 81..399).
+    const CLEAN_FL_ID = 0x7f09008b;
+    const CLEAN_FL_Y = 212;
+    function fixCleanContainer(parent) {
+        try {
+            if (parent === null || parent === undefined) return;
+            const ViewV = Java.use('android.view.View');
+            var v = Java.cast(parent, ViewV);
+            if (v.getId() !== CLEAN_FL_ID) return;
+            if (v.getTranslationY() !== CLEAN_FL_Y) {
+                v.setTranslationY(CLEAN_FL_Y);
+                console.log(TAG + 'clean-camera container translationY -> ' + CLEAN_FL_Y);
+            }
+        } catch (e) { console.log(TAG + 'clean-camera fix err: ' + e); }
+    }
+    try {
+        const CNCL = Java.use('com.dji.auto.ui.driving.CameraNeedCleanLayout');
+        const olc = CNCL.onLayoutCreate.overload('android.view.ViewGroup');
+        olc.implementation = function (parent) {
+            const r = olc.call(this, parent);
+            fixCleanContainer(parent);
+            return r;
+        };
+        console.log(TAG + 'hooked CameraNeedCleanLayout.onLayoutCreate');
+    } catch (e) { console.log(TAG + 'hook CameraNeedCleanLayout failed: ' + e); }
+
+    // ===== 2026-12-31: top-left clock overlay (mock: x=26,y=10 on 1280x480, 34px condensed) =====
+    // 2026-12-31 16:0x: 修复“SR 左侧缺一块长方形”。把 TextView 加到 AutoActivity 的内容视图
+    // （甚至 DecorView）都会让 SurfaceFlinger/HWUI 的 SurfaceView 挖孔失效，窗口底色 #1c1e36
+    // 盖住左侧 [0,0,102,350]（移到 DecorView 后变成 [26,0,102,280]）。改为独立的透明悬浮
+    // 窗口（TYPE_APPLICATION_OVERLAY, PixelFormat.TRANSLUCENT, 100x40 @ (26,10)，不抢焦点/
+    // 不接触摸），不进入 Activity 视图树、不触发它的 relayout，SR 帧恢复完整 1280x480。
+    // 标题必须是独立名字 dsh_clock_overlay：看门狗按 AutoActivity 窗口名匹配 'Requested w='
+    // 防窗口漂移，之前未设标题导致悬浮窗被误判 w=100 h=40 并重建管线。
+    // 只有分钟变化时重绘这 100x40 小窗，开销可忽略，不占投屏编码/帧率。
+    const CLOCK_TAG = 'dsh_clock';
+    const CLOCK_ID_CONTENT = 0x01020002; // android.R.id.content
+    const CLOCK_X = 26.0;
+    const CLOCK_Y = 10.0;
+    const CLOCK_SIZE_PX = 34.0;
+    const CLOCK_WIN_TITLE = 'dsh_clock_overlay';
+    let clockView = null;
+    let clockActHash = 0;
+    let clockLastText = '';
+    let clockLastDay = -1;
+    let clockTickerStarted = false;
+    let clockRunnable = null;
+    let skinInst = null;
+
+    function getSkinInst() {
+        if (skinInst !== null) return skinInst;
+        try {
+            Java.choose('com.dji.base.skin.SkinProxy', {
+                onMatch: function (inst) {
+                    skinInst = inst;
+                    return 'stop';
+                },
+                onComplete: function () {}
+            });
+        } catch (e) {}
+        return skinInst;
+    }
+
+    function isDayTheme() {
+        // SkinProxy.a() is an instance method on the singleton static field `a`; accessing
+        // Java.use(...).b.value fails because obfuscated method/field names collide. Use
+        // Java.choose once to cache the singleton, then call a() (true=DAY, false=NIGHT).
+        try {
+            const inst = getSkinInst();
+            if (inst !== null) return !!inst.a();
+        } catch (e1) {}
+        return clockLastDay < 0 ? false : clockLastDay === 1;
+    }
+
+    function currentHHMM() {
+        const d = new Date();
+        const hh = d.getHours(), mm = d.getMinutes();
+        return (hh < 10 ? '0' : '') + hh + ':' + (mm < 10 ? '0' : '') + mm;
+    }
+
+    function updateClockStyle(force) {
+        if (clockView === null) return;
+        try {
+            const txt = currentHHMM();
+            if (force || txt !== clockLastText) {
+                const JStr = Java.use('java.lang.String');
+                clockView.setText.overload('java.lang.CharSequence').call(clockView, JStr.$new(txt));
+                clockLastText = txt;
+            }
+            const day = isDayTheme();
+            const dayInt = day ? 1 : 0;
+            if (force || dayInt !== clockLastDay) {
+                const Color = Java.use('android.graphics.Color');
+                const colorStr = day ? '#202836' : '#ECF0F7';
+                const colorInt = Color.parseColor(colorStr);
+                clockView.setTextColor.overload('int').call(clockView, colorInt);
+                clockLastDay = dayInt;
+                console.log(TAG + 'clock: theme=' + (day ? 'DAY' : 'NIGHT') + ' color=' + colorStr);
+            }
+        } catch (e) { console.log(TAG + 'clock style err: ' + e); }
+    }
+
+    function startClockTicker() {
+        if (clockTickerStarted) return;
+        try {
+            if (mainHandler === null) {
+                const Handler = Java.use('android.os.Handler');
+                const Looper = Java.use('android.os.Looper');
+                mainHandler = Handler.$new(Looper.getMainLooper());
+            }
+            if (clockRunnable === null) {
+                const Rcls = Java.registerClass({
+                    name: 'com.dsh.autoivi.ClockTickRunnable' + (Date.now() % 100000),
+                    implements: [Java.use('java.lang.Runnable')],
+                    methods: {
+                        run: function () { clockTick(); }
+                    }
+                });
+                clockRunnable = Rcls.$new();
+            }
+            clockTickerStarted = true;
+            mainHandler.postDelayed(clockRunnable, 1000);
+            console.log(TAG + 'clock: ticker started');
+        } catch (e) { console.log(TAG + 'clock ticker start err: ' + e); }
+    }
+
+    function ensureClock(act) {
+        try {
+            if (act === null || act === undefined) return;
+            if (fileExists(PARK_MODE)) return;
+            let actHash = 0;
+            try { actHash = act.hashCode(); } catch (e0) {}
+            if (clockView !== null && actHash === clockActHash) {
+                try {
+                    if (clockView.getParent() !== null) {
+                        startClockTicker();
+                        return;
+                    }
+                } catch (e1) {}
+            }
+            // 2026-12-31 16:0x: 不再把时钟塞进内容视图/DecorView（会破坏 SurfaceView 挖孔导致
+            // 左侧 #1c1e36 缺块），改为独立透明悬浮窗口；窗口本身定位在 (CLOCK_X, CLOCK_Y)，
+            // TextView 内部保持 0,0（不能再 setX/setY，否则会二次偏移并被 100px 窗口裁切）。
+            const TextView = Java.use('android.widget.TextView');
+            let tv = null;
+            tv = TextView.$new(act);
+            try { tv.setTag(CLOCK_TAG); } catch (e3) {}
+            const Typeface = Java.use('android.graphics.Typeface');
+            let tf = null;
+            try { tf = Typeface.create('sans-serif-condensed', Typeface.BOLD.value); } catch (e4) {}
+            if (tf !== null) tv.setTypeface.overload('android.graphics.Typeface').call(tv, tf);
+            tv.setTextSize.overload('int', 'float').call(tv, 2, CLOCK_SIZE_PX); // 2 = COMPLEX_UNIT_PX
+            tv.setIncludeFontPadding(false);
+            tv.setPadding(0, 0, 0, 0);
+            try { tv.setFontFeatureSettings('tnum'); } catch (e5) {}
+            try { tv.setSingleLine(true); } catch (e6) {}
+            tv.setClickable(false);
+            tv.setFocusable(false);
+            tv.setFocusableInTouchMode(false);
+            tv.setLongClickable(false);
+            try { tv.setImportantForAccessibility(2); } catch (e7) {} // NO
+            try { tv.setElevation(0.0); } catch (e8) {}
+            const WLP = Java.use('android.view.WindowManager$LayoutParams');
+            const WMI = Java.use('android.view.WindowManagerImpl');
+            const JStr = Java.use('java.lang.String');
+            // TYPE_APPLICATION_OVERLAY=2038；FLAG_NOT_FOCUSABLE(8)|FLAG_NOT_TOUCHABLE(16)|
+            // FLAG_LAYOUT_NO_LIMITS(512)|FLAG_LAYOUT_IN_SCREEN(256)=0x318；TRANSLUCENT=-3
+            const lp = WLP.$new(100, 40, CLOCK_X, CLOCK_Y, 2038, 0x318, -3);
+            try { lp.gravity.value = 51; } catch (eG) {} // Gravity.LEFT | Gravity.TOP
+            try { lp.alpha.value = 1.0; } catch (eA) {}
+            try {
+                lp.setTitle.overload('java.lang.CharSequence').call(lp, JStr.$new(CLOCK_WIN_TITLE));
+            } catch (eT) {}
+            const wm = act.getWindowManager();
+            WMI.addView.overload('android.view.View', 'android.view.ViewGroup$LayoutParams').call(wm, tv, lp);
+            clockView = tv;
+            clockActHash = actHash;
+            clockLastText = '';
+            clockLastDay = -1;
+            updateClockStyle(true);
+            console.log(TAG + 'clock: overlay attached title=' + CLOCK_WIN_TITLE +
+                ' x=' + CLOCK_X + ' y=' + CLOCK_Y + ' size=' + CLOCK_SIZE_PX +
+                ' view=' + tv.getClass().getName());
+            startClockTicker();
+        } catch (e) { console.log(TAG + 'clock attach err: ' + e + ' | ' + (e.stack || '')); }
+    }
+
+    function clockTick() {
+        try {
+            if (clockView !== null) {
+                let detached = false;
+                try { detached = (clockView.getParent() === null); } catch (e0) {}
+                if (detached) {
+                    clockView = null;
+                    clockActHash = 0;
+                    requestGeoFix();
+                } else {
+                    updateClockStyle(false);
+                }
+            }
+        } catch (e) { console.log(TAG + 'clock tick err: ' + e); }
+        try {
+            if (mainHandler !== null && clockRunnable !== null) mainHandler.postDelayed(clockRunnable, 1000);
+        } catch (e2) {}
+    }
+
+    // attach to the already-running AutoActivity (guard is attached after Activity creation)
+    requestGeoFix();
 });

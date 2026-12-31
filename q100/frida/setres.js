@@ -7,8 +7,8 @@ Il2Cpp.perform(() => {
         console.log("[JS] before: " + gw.invoke() + "x" + gh.invoke());
         try {
             var m = scr.method("SetResolution").overload("System.Int32", "System.Int32", "System.Boolean");
-            console.log("[JS] calling SetResolution(1024,384,false) ...");
-            m.invoke(1024, 384, false);
+            console.log("[JS] calling SetResolution(1280,480,false) ...");
+            m.invoke(1280, 480, false);
             console.log("[JS] invoked. after: " + gw.invoke() + "x" + gh.invoke());
         } catch (e) { console.log("[JS] SetResolution err: " + e + "\n" + (e.stack || "")); }
     } catch (e) { console.log("[JS] err: " + e + "\n" + (e.stack || "")); }

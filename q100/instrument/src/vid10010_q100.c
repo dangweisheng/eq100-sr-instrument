@@ -215,6 +215,16 @@ typedef struct {
 #define M2_ADAS_Y0              114U
 #define M2_ADAS_Y1              480U
 
+/* 2026-12-31: seatbelt reminder icons (ICON_SeatBelt x212..251, ICON_SeatBelt2 x260..299,
+ * y8..47) are not keyed over the SR background in either theme: clear alpha there after the
+ * day/night rules + day template so the SR scene shows through instead of the belt prompt.
+ * Rect stays clear of neighbours: BatteryHeat ends x=203, DoorOpen starts x=307,
+ * row-2 ChargingLine/ChargingStatus start y=52. */
+#define M2_SEATBELT_X0          208U
+#define M2_SEATBELT_X1          304U
+#define M2_SEATBELT_Y0          6U
+#define M2_SEATBELT_Y1          50U
+
 /* v5/v7: keep the OEM centre popup (text + bubble background) inside the wiped ADAS zone.
  * OEM popup widgets (all x 484..796, h 48): ADAS_Popups y191..239, Motormeter_Popups y284..332
  * ("充电线已连接"), VehModInfo_Popups / Log_Popups y420..468.
@@ -599,6 +609,7 @@ extern void m2_opaque_row_asm(uint32_t *row, uint32_t x0, uint32_t x1);
 extern void m2_clear_alpha_row_asm(uint32_t *row, uint32_t x0, uint32_t x1);
 extern void m2_day_row_asm(uint32_t *row, uint32_t x0, uint32_t x1);
 extern void m2_night_row_asm(uint32_t *row, uint32_t x0, uint32_t x1, uint32_t th);
+extern void m2_thresh_row_asm(uint32_t *row, uint32_t x0, uint32_t x1, uint32_t th);
 extern uint32_t pop_band_has_text_asm(const uint32_t *fb, uint32_t y0, uint32_t y1, uint32_t th);
 
 _Static_assert(M2_POP_X0 == 484U && M2_POP_X1 == 796U, "asm pop probe expects x 484..796 (39x8 px)");
@@ -614,26 +625,15 @@ static void m2_day_row(uint32_t *row, uint32_t x0, uint32_t x1) {
     m2_day_row_asm(row, x0, x1);
 }
 static void m2_night_row(uint32_t *row, uint32_t x0, uint32_t x1, uint32_t th) {
-    m2_night_row_asm(row, x0, x1, th);
+    /* v20: plain luma key (mx < th -> alpha 0).  v19's neutral-grey midtone exemption kept the
+     * night theme's diamond background facets opaque, so the SR scene was blocked outside the
+     * ADAS rect.  Dark foreground is restored explicitly (arc box / battery plate / PRND / popup). */
+    m2_thresh_row_asm(row, x0, x1, th);
 }
 static uint32_t pop_band_has_text(const uint32_t *fb, uint32_t y0, uint32_t y1, uint32_t th) {
     return pop_band_has_text_asm(fb, y0, y1, th);
 }
-/* v19: restore dark dial-arc pixels that the night row key cleared (mx < 52, inside arc box). */
-static void m2_night_arc_restore_row(uint32_t *row, uint32_t x0, uint32_t x1) {
-    for (uint32_t x = x0; x < x1; x++) {
-        uint32_t px = row[x];
-        uint32_t b = px & 0xFFU;
-        uint32_t g = (px >> 8) & 0xFFU;
-        uint32_t r = (px >> 16) & 0xFFU;
-        uint32_t mx = r;
-        if (g > mx) { mx = g; }
-        if (b > mx) { mx = b; }
-        if (mx < M2_NIGHT_ARC_MAX) {
-            row[x] = px | 0xFF000000U;
-        }
-    }
-}
+/* v19/v20 night-arc restore removed in v22: the day-template mask now restores the full arc. */
 /* v19: restore PRND letters after the night row key (same mx>=70 rule as the old PRND box). */
 static void m2_night_prnd_restore_row(uint32_t *row, uint32_t x0, uint32_t x1) {
     for (uint32_t x = x0; x < x1; x++) {
@@ -962,6 +962,90 @@ __asm__(
 "    bx    lr\n"
 ".ltorg\n"
 );
+#include "q100_templates.inc"
+
+/* v23: page classification for night theme.
+ * v22 probed all four tire digit boxes; on the motor page (subpage3) the bottom-left box
+ * overlaps the "电池电流" label and the top-right box overlaps the active power arc on the
+ * power page, so those pages were misclassified as tire page and got the tire car mask.
+ * Use only the top-left TirePressure_LFdata box (100,191,39,24), which is empty dark page
+ * background on both power (subpage1) and motor (subpage3) pages.
+ * Motor page is detected by Voltage_text (82,262,90,40), also blank on power/tire pages. */
+#define Q100_PAGE_BRIGHT_PX 16U
+static uint32_t night_box_bright(const uint32_t *fb, uint32_t x0, uint32_t y0,
+                                 uint32_t w, uint32_t h, uint32_t th) {
+    uint32_t bright = 0U;
+    for (uint32_t y = y0; y < y0 + h; y++) {
+        const uint32_t *row = fb + y * FB_STRIDE_PIX;
+        for (uint32_t x = x0; x < x0 + w; x++) {
+            uint32_t px = row[x];
+            uint32_t r = (px >> 16) & 0xFFU;
+            uint32_t g = (px >> 8) & 0xFFU;
+            uint32_t bl = px & 0xFFU;
+            uint32_t mx = r;
+            if (g > mx) { mx = g; }
+            if (bl > mx) { mx = bl; }
+            if (mx >= th) {
+                bright++;
+                if (bright >= Q100_PAGE_BRIGHT_PX) {
+                    return 1U;
+                }
+            }
+        }
+    }
+    return 0U;
+}
+static uint32_t night_is_tire_page(const uint32_t *fb, uint32_t th) {
+    return night_box_bright(fb, 100U, 191U, 39U, 24U, th); /* TirePressure_LFdata */
+}
+static uint32_t night_is_motor_page(const uint32_t *fb, uint32_t th) {
+    return night_box_bright(fb, 82U, 262U, 90U, 40U, th); /* Voltage_text */
+}
+static void m2_day_template_row(uint32_t *row, uint32_t y) {
+    uint32_t i0 = g_day_row_off[y];
+    uint32_t i1 = g_day_row_off[y + 1U];
+    for (uint32_t k = i0; k < i1; k++) {
+        uint32_t x0 = g_day_runs[k * 2U];
+        uint32_t x1 = g_day_runs[k * 2U + 1U];
+        for (uint32_t x = x0; x < x1; x++) {
+            row[x] |= 0xFF000000U;
+        }
+    }
+}
+static void m2_tire_car_restore_row(uint32_t *row, uint32_t y) {
+    if (y < Q100_TIRE_CAR_Y0 || y >= Q100_TIRE_CAR_Y0 + Q100_TIRE_CAR_H) {
+        return;
+    }
+    const uint8_t *m = g_tire_car_mask + (y - Q100_TIRE_CAR_Y0) * Q100_TIRE_CAR_STRIDE;
+    uint32_t *p = row + Q100_TIRE_CAR_X0;
+    for (uint32_t x = 0U; x < Q100_TIRE_CAR_W; x++) {
+        if ((m[x >> 3] & (uint8_t)(0x80U >> (x & 7U))) != 0U) {
+            p[x] |= 0xFF000000U;
+        }
+    }
+}
+/* v23: restore the OEM battery plate silhouette from the day-template mask instead of the old
+ * forced full-rectangle opaque block (M2_BATT_*).  Works on every night page. */
+static void m2_battery_restore_row(uint32_t *row, uint32_t y) {
+    if (y < Q100_BATT_Y0 || y >= Q100_BATT_Y0 + Q100_BATT_H) {
+        return;
+    }
+    const uint8_t *m = g_batt_mask + (y - Q100_BATT_Y0) * Q100_BATT_STRIDE;
+    uint32_t *p = row + Q100_BATT_X0;
+    for (uint32_t x = 0U; x < Q100_BATT_W; x++) {
+        if ((m[x >> 3] & (uint8_t)(0x80U >> (x & 7U))) != 0U) {
+            p[x] |= 0xFF000000U;
+        }
+    }
+}
+/* 2026-12-31: drop OEM seatbelt prompt pixels (both themes) so SR shows through. */
+static void m2_seatbelt_clear_row(uint32_t *row, uint32_t y) {
+    if (y < M2_SEATBELT_Y0 || y >= M2_SEATBELT_Y1) {
+        return;
+    }
+    m2_clear_alpha_row(row, M2_SEATBELT_X0, M2_SEATBELT_X1);
+}
+
 static void apply_cutout_to_fb(uint32_t *fb) {
     uint32_t mode = G_CUTOUT->mode;
     if (mode == 0U || fb == (uint32_t *)0) {
@@ -996,14 +1080,28 @@ static void apply_cutout_to_fb(uint32_t *fb) {
          * keep everything else (dark text, dials, icons, battery, PRND); wipe the whole ADAS rect
          * like night (day-theme OEM popup pills are not preserved in v11). */
         {
-            uint32_t sp = fb[40U * FB_STRIDE_PIX + 30U];
-            uint32_t sb = sp & 0xFFU;
-            uint32_t sg = (sp >> 8) & 0xFFU;
-            uint32_t sr = (sp >> 16) & 0xFFU;
-            uint32_t smx = sr;
-            if (sg > smx) { smx = sg; }
-            if (sb > smx) { smx = sb; }
-            if (smx >= 150U) {
+            /* v20: sample the 4 corner background pixels (all four are plain page bg on every
+             * night/day page; day mx>=250, night mx<=85).  Majority vote avoids a single stale /
+             * icon pixel mis-selecting the day branch on a night page (which left the whole
+             * purple night page opaque and only exposed the SR scene through the ADAS rect). */
+            static const uint32_t probe_off[4] = {
+                20U * FB_STRIDE_PIX + 30U,
+                20U * FB_STRIDE_PIX + 1250U,
+                460U * FB_STRIDE_PIX + 30U,
+                460U * FB_STRIDE_PIX + 1250U
+            };
+            uint32_t bright = 0U;
+            for (uint32_t pi = 0U; pi < 4U; pi++) {
+                uint32_t pp = fb[probe_off[pi]];
+                uint32_t pb = pp & 0xFFU;
+                uint32_t pg = (pp >> 8) & 0xFFU;
+                uint32_t pr = (pp >> 16) & 0xFFU;
+                uint32_t pmx = pr;
+                if (pg > pmx) { pmx = pg; }
+                if (pb > pmx) { pmx = pb; }
+                if (pmx >= 150U) { bright++; }
+            }
+            if (bright >= 2U) {
                 /* v17: whole-frame day rule, NEON */
                 for (uint32_t y = 0; y < FB_HEIGHT_PIX; y++) {
                     uint32_t *row = fb + (uint32_t)y * FB_STRIDE_PIX;
@@ -1014,10 +1112,18 @@ static void apply_cutout_to_fb(uint32_t *fb) {
                     } else {
                         m2_day_row(row, 0U, FB_STRIDE_PIX);
                     }
+                    m2_seatbelt_clear_row(row, y);
                 }
                 FN_DCACHE_CLEAN((uint32_t)fb, (uint32_t)fb + FB_BYTES);
                 return;
             }
+        }
+        /* v23: classify night page: 0=power (day template), 1=tire (OEM car mask), 2=motor (key only). */
+        uint32_t page_kind = 0U;
+        if (night_is_tire_page(fb, 110U) != 0U) {
+            page_kind = 1U;
+        } else if (night_is_motor_page(fb, 110U) != 0U) {
+            page_kind = 2U;
         }
         /* v7: per-band popup bubble presence (bit0=band A, bit1=band B, bit2=band C) */
         uint32_t pop_bub = 0U;
@@ -1027,26 +1133,23 @@ static void apply_cutout_to_fb(uint32_t *fb) {
         for (uint32_t y = 0; y < FB_HEIGHT_PIX; y++) {
             uint32_t *row = fb + (uint32_t)y * FB_STRIDE_PIX;
             if (y < M2_ADAS_Y0) {
-                /* v19 night: foreground key; PRND keeps letters down to mx>=70, power-dial box
-                 * restores the dark chevron arc that would otherwise be keyed out. */
+                /* Night bright-key keeps dynamic text/icons; PRND keeps dim letters down to mx>=70.
+                 * Then the day template (power) or tire car mask (tire) restores static dark UI.
+                 * Motor page has no static dark background UI to restore. */
                 m2_night_row(row, M2_WIN_X0, M2_WIN_X1, th);
                 if (y >= M2_PRND_Y0 && y < M2_PRND_Y1) {
                     m2_night_prnd_restore_row(row, M2_PRND_X0, M2_PRND_X1);
                 }
-                if (y >= M2_NIGHT_ARC_Y0 && y < M2_NIGHT_ARC_Y1) {
-                    m2_night_arc_restore_row(row, M2_NIGHT_ARC_X0, M2_NIGHT_ARC_X1);
+                if (page_kind == 1U) {
+                    m2_tire_car_restore_row(row, y);
+                } else if (page_kind == 0U) {
+                    m2_day_template_row(row, y);
                 }
+                m2_seatbelt_clear_row(row, y);
                 continue;
             }
             /* y >= M2_ADAS_Y0 (114..479): night key on left/right, ADAS zone wipe, popup bubble. */
             m2_night_row(row, M2_WIN_X0, M2_ADAS_X0, th);
-            if (y >= M2_NIGHT_ARC_Y0 && y < M2_NIGHT_ARC_Y1) {
-                m2_night_arc_restore_row(row, M2_NIGHT_ARC_X0, M2_NIGHT_ARC_X1);
-            }
-            if (y >= M2_BATT_Y0 && y < M2_BATT_Y1) {
-                /* v19: keep the entire battery plate opaque (no right-edge/corner clipping). */
-                m2_opaque_row(row, M2_BATT_X0, M2_BATT_X1);
-            }
             uint32_t pop_y0 = 0U;
             uint32_t pop_y1 = 0U;
             uint32_t pop_on = 0U;
@@ -1112,6 +1215,14 @@ static void apply_cutout_to_fb(uint32_t *fb) {
                 }
             }
             m2_night_row(row, M2_ADAS_X1, M2_WIN_X1, th);
+            if (page_kind == 1U) {
+                m2_tire_car_restore_row(row, y);
+            } else if (page_kind == 0U) {
+                m2_day_template_row(row, y);
+            }
+            /* v23: OEM battery plate silhouette (day template) replaces the old full-rect block. */
+            m2_battery_restore_row(row, y);
+            m2_seatbelt_clear_row(row, y);
         }
         FN_DCACHE_CLEAN((uint32_t)fb, (uint32_t)fb + FB_BYTES);
     }

@@ -1,8 +1,8 @@
 #!/system/bin/sh
 # 2026-12-28: SR -> instrument pipeline autostart + parking handover.
 # On boot: rebuild the whole chain that used to be started by hand:
-#   SrVd virtual display (1024x384, v6 2026-12-29) -> autoivi AutoActivity on it ->
-#   frida resize (1024x384 LP) -> frida setres (Unity SetResolution 1024x384) ->
+#   SrVd virtual display (native 1280x480 1:1, 2026-12-31) -> autoivi AutoActivity on it ->
+#   frida resize (1280x480 LP) -> frida setres (Unity SetResolution 1280x480) ->
 #   frida guard (block parking layout / head-unit 辅助行车 entry) -> q100_host (cast to instrument).
 # Then keep watching: SrVd dead -> rebuild everything; autoivi pid changed -> re-apply hooks;
 # guard missing -> re-attach; q100_host dead -> restart.
@@ -54,10 +54,11 @@
 # 2026-12-31 v21 (vehicle off / charging gate):
 #   - 用户反馈车辆下电充电时投屏程序还在一直尝试连接 SR 画面; 要求下电、充电停止投屏.
 #   - 新增 VehicleGate (app_process 直连 dsv_car_power + car_service CarProperty):
-#       key=KEY_POWER_STATE(0/1=下电/ACC), ready=VEHICLE_STATE_READY(1=整车就绪; 下电=0),
+#       key=KEY_POWER_STATE(0/1=下电/ACC), ready=VEHICLE_STATE_READY(仅参考; 上电未 READY 也=0),
 #       charge_port=EV_CHARGE_PORT_CONNECTED, charge_open=EV_CHARGE_PORT_OPEN,
 #       charge_rate=EV_BATTERY_INSTANTANEOUS_CHARGE_RATE.
-#     判定 stopped: ready=0 或 key=0/1 或 charge_port/charge_open=true 或 charge_rate>0.
+#     判定 stopped: key=0/1 或 charge_port/charge_open=true 或 charge_rate>0.
+#     (v22: 不再用 ready=0 单独判停 — key=2 上电未 READY 时也会 ready=0, 会误挂起投屏.)
 #     (状态查询失败/未知时绝不停正在运行的管线, 只在启动前保守等待.)
 #   - 下电/充电时: stop_pipeline 停掉 q100_host/autoivi/SrVd, 清 park/relayout 标志,
 #     写 SUSPEND_FLAG, 主循环进入低频轮询(每 2 轮~6 s 查一次, 连续 2 次 running 才恢复),
@@ -100,7 +101,7 @@ VEHICLE_GATE_DEX=/data/local/tmp/vehicle_gate.dex
 SUSPEND_FLAG=/data/local/dsh/sr_suspended
 SUSPEND_POLL_LOOPS=2       # suspended 时每 2 个主循环(~6 s)查一次车辆状态
 
-has_srvd()    { ps -ef | grep -q '[S]rVd --w 1024'; }
+has_srvd()    { ps -ef | grep -q '[S]rVd --w 1280'; }
 has_host()    { ps -ef | grep -q '[q]100_host --srfull'; }
 guard_alive() { ps -ef | grep -q '[a]utoivi_guard.compiled.js'; }
 mms_guard_alive() { ps -ef | grep -q '[m]ms_guard.compiled.js'; }
@@ -184,7 +185,7 @@ start_pipeline() {
   kill $(pidof q100_host) 2>/dev/null
   sleep 2
   cd /data/local/tmp
-  (nohup app_process -Djava.class.path=/data/local/tmp/srvd.dex /system/bin SrVd --w 1024 --h 384 --dpi 160 --port 9998 --fps 40 > /data/local/tmp/srvd.log 2>&1 < /dev/null &)
+  (nohup app_process -Djava.class.path=/data/local/tmp/srvd.dex /system/bin SrVd --w 1280 --h 480 --dpi 160 --port 9998 --fps 40 > /data/local/tmp/srvd.log 2>&1 < /dev/null &)
   sleep 3
 }
 
@@ -206,7 +207,7 @@ apply_autoivi_hooks() {
     log "no autoactivity window after wait -> kill pipeline for rebuild"
     kill $(pidof q100_host) 2>/dev/null
     kill $(pidof com.dji.autoivi) 2>/dev/null
-    SV=$(pgrep -f '[S]rVd --w 1024' | head -1)
+    SV=$(pgrep -f '[S]rVd --w 1280' | head -1)
     [ -n "$SV" ] && kill $SV
     sleep 2
     return 1
@@ -234,11 +235,11 @@ apply_autoivi_hooks() {
   sr_ok=""
   n=0
   while [ $n -lt 4 ]; do
-    if frida_run_early $PID /data/local/tmp/setres.compiled.js "after: 1024x384" 15; then
+    if frida_run_early $PID /data/local/tmp/setres.compiled.js "after: 1280x480" 15; then
       sr_ok=1
       break
     fi
-    log "setres retry (after not 1024x384) n=$n"
+    log "setres retry (after not 1280x480) n=$n"
     frida_run_early $PID /data/local/tmp/resize.compiled.js "geometry fix requestLayout ok" 12
     sleep 2
     n=$((n+1))
@@ -248,7 +249,7 @@ apply_autoivi_hooks() {
     log "setres failed -> kill pipeline for full rebuild"
     kill $(pidof q100_host) 2>/dev/null
     kill $(pidof com.dji.autoivi) 2>/dev/null
-    SV=$(pgrep -f '[S]rVd --w 1024' | head -1)
+    SV=$(pgrep -f '[S]rVd --w 1280' | head -1)
     [ -n "$SV" ] && kill $SV
     sleep 2
     return 1
@@ -272,7 +273,7 @@ apply_autoivi_hooks() {
 stop_pipeline() {
   kill $(pidof q100_host) 2>/dev/null
   kill $(pidof com.dji.autoivi) 2>/dev/null
-  SV=$(pgrep -f '[S]rVd --w 1024' | head -1)
+  SV=$(pgrep -f '[S]rVd --w 1280' | head -1)
   [ -n "$SV" ] && kill $SV
   sleep 2
 }
@@ -292,7 +293,7 @@ wake_from_sleep_gate() {
   log "wake from sleep: loop gap ${_gap}s -> wake gate (reset stale pipeline, wait autoivi, rebuild)"
   rm -f $PARK_REQ $PARK_EXIT $PARK_MODE $RELAYOUT
   kill $(pidof q100_host) 2>/dev/null
-  SV=$(pgrep -f '[S]rVd --w 1024' | head -1)
+  SV=$(pgrep -f '[S]rVd --w 1280' | head -1)
   [ -n "$SV" ] && kill $SV
   sleep 1
   if wait_autoivi_ready 60; then
@@ -319,8 +320,8 @@ attach_mms_guard() {
 
 # v21: read vehicle power/charging state by running the prebuilt binder helper (VehicleGate.dex).
 # Sets globals: VEH_STATE=running|stopped|unknown and VEH_DESC="dsv=.. key=.. ready=.. port=.. open=.. rate=..".
-#   stopped: VEHICLE_STATE_READY=0 (vehicle not ready; off/charging) OR KEY_POWER_STATE=0/1 (OFF/ACC)
-#            OR EV_CHARGE_PORT_CONNECTED/OPEN=true OR EV_CHARGE_RATE>0.
+#   stopped: KEY_POWER_STATE=0/1 (OFF/ACC) OR EV_CHARGE_PORT_CONNECTED/OPEN=true OR EV_CHARGE_RATE>0.
+#   v22: ready=0 is NOT a stop condition (key=2 ON but not READY while parked -> must keep SR alive).
 #   unknown: helper missing/failed or none of the known fields parsed -> never stop a running pipeline.
 check_vehicle_state() {
   _out=$(cd /data/local/tmp 2>/dev/null && timeout 8 app_process -Djava.class.path=$VEHICLE_GATE_DEX /system/bin VehicleGate 2>/dev/null)
@@ -337,7 +338,6 @@ check_vehicle_state() {
   done
   VEH_DESC="dsv=$_dsv key=$_key ready=$_ready port=$_port open=$_open rate=$_rate"
   _stop=0
-  case "$_ready" in 0) _stop=1 ;; esac
   case "$_key" in 0|1) _stop=1 ;; esac
   case "$_port" in true) _stop=1 ;; esac
   case "$_open" in true) _stop=1 ;; esac
@@ -639,7 +639,7 @@ while true; do
   if has_srvd; then
     WIN=$(dumpsys window windows 2>/dev/null | grep -A20 'com.dji.autoivi/com.dji.autoivi.ui.AutoActivity}' | grep -m1 'Requested w=')
     case "$WIN" in
-      *"w=1024 h=384"*) : ;;
+      *"w=1280 h=480"*) : ;;
       *"w="*)
         if split_active; then
           log "window drift while split-screen active -> skip kill (avoid system_server crash): $WIN"
@@ -649,7 +649,7 @@ while true; do
         log "window drift: $WIN -> rebuild pipeline"
         kill $(pidof q100_host) 2>/dev/null
         kill $(pidof com.dji.autoivi) 2>/dev/null
-        SV=$(pgrep -f '[S]rVd --w 1024' | head -1)
+        SV=$(pgrep -f '[S]rVd --w 1280' | head -1)
         [ -n "$SV" ] && kill $SV
         sleep 3
         continue
@@ -658,7 +658,7 @@ while true; do
   fi
 
   # 2026-12-28 17:50: guard allowed an AUTO_DRIVING_IN_APP layout switch (switch back to
-  # 辅助行车 after park). The layout comes back full width (1024x384) -> redo resize + setres.
+  # 辅助行车 after park). The layout comes back full width (1280x480) -> redo resize + setres.
   if [ -f $RELAYOUT ]; then
     rm -f $RELAYOUT
     PID=$(pidof com.dji.autoivi)
@@ -676,7 +676,7 @@ while true; do
       sleep 2
       n=0; sr_ok=""
       while [ $n -lt 4 ]; do
-        if frida_run_early $PID /data/local/tmp/setres.compiled.js "after: 1024x384" 15; then
+        if frida_run_early $PID /data/local/tmp/setres.compiled.js "after: 1280x480" 15; then
           sr_ok=1
           break
         fi
@@ -715,7 +715,7 @@ while true; do
     log "start q100_host"
     cd $HOST_DIR
     touch $HOST_STAMP
-    (nohup timeout 3600 ./q100_host --srfull --sf-native --srvd 127.0.0.1:9998 --fps 30 --quality 50 --enc-thread --trace /data/local/tmp/net_test/xg10/trace.log --save boot_first.jpg --seconds 3600 > run_boot.log 2>&1 < /dev/null &)
+    (nohup timeout 3600 ./q100_host --srfull --sf-native --srvd 127.0.0.1:9998 --fps 30 --quality 70 --enc-thread --trace /data/local/tmp/net_test/xg10/trace.log --save boot_first.jpg --seconds 3600 > run_boot.log 2>&1 < /dev/null &)
     sleep 2
   fi
 

@@ -9,15 +9,15 @@ Java.perform(function () {
                     var v = inst["_$_findCachedViewById"](0x7f090051);
                     var lp = v.getLayoutParams();
                     console.log("[JS] before width=" + lp.width.value + " height=" + lp.height.value + " view=" + v.getWidth() + "x" + v.getHeight());
-                    lp.width.value = 1024;
-                    lp.height.value = 384;
+                    lp.width.value = 1280;
+                    lp.height.value = 480;
                     v.setLayoutParams(lp);
                     console.log("[JS] setLayoutParams done");
                 } catch (e) {
                     console.log("[JS] err: " + e + "\n" + (e.stack || ""));
                 }
             });
-            // 2026-12-28: virtual display is now 1024x384 (was 1818x882) -> the OEM layout
+            // virtual display is native 1280x480 (matches instrument FB 1:1) -> the OEM layout
             // still positions the 3D view at an offset (screen loc was 102,-200). Shift it
             // back to (0,0) after the layout pass so the SR scene fills the whole screen.
             // Note: SurfaceView punch-hole does not follow setTranslation -> requestLayout
@@ -37,6 +37,20 @@ Java.perform(function () {
                         v.requestLayout();
                         inst.requestLayout();
                         console.log("[JS] geometry fix requestLayout ok");
+                        // 2026-12-31: auto_fl_camera_need_clean is top-margin 270dp in the
+                        // 1280x882 auto layout; with fl shifted up 401px the 318px-tall warning
+                        // card is clipped above the screen. Shift the container +212px so the
+                        // card lands centered in the visible 480px window (local 482..800
+                        // -> screen 81..399).
+                        try {
+                            var c = inst["_$_findCachedViewById"](0x7f09008b);
+                            if (c !== null) {
+                                var ViewCls = Java.use('android.view.View');
+                                var cv = Java.cast(c, ViewCls);
+                                cv.setTranslationY(212);
+                                console.log("[JS] camera_need_clean container translationY=212");
+                            }
+                        } catch (e2) { console.log("[JS] clean container fix err: " + e2); }
                     } catch (e) { console.log("[JS] fix err: " + e); }
                 });
             }, 900);
